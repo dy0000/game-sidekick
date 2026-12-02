@@ -1,0 +1,20 @@
+name: 功能建议 / Feature request
+description: 想让 AI 伙伴多会点什么 / Something you would like the AI farmhands to do
+title: "[建议] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: 你想要什么 / What you would like
+      placeholder: 例如：希望伙伴能帮忙喂鸡和挤奶 / e.g. farmhands could feed the chickens and milk the cows
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: 为什么需要 / Why it helps
+      description: 你在游戏里遇到了什么情况 / What happens in your game that makes you want this
+    validations:
+      required: false

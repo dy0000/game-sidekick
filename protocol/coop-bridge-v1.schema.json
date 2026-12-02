@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://game-sidekick.local/schemas/coop-bridge-v1.schema.json",
+  "title": "CoopBridge/v1 Multi-Game Cooperative AI Protocol",
+  "description": "Self-contained loopback HTTP protocol connecting native game co-op adapters to a central studio or companion hub while preserving full standalone offline operation.",
+  "type": "object",
+  "$defs": {
+    "Role": {
+      "type": "string",
+      "enum": ["coop_host", "coop_partner", "single_player", "title"]
+    },
+    "Phase": {
+      "type": "string",
+      "enum": ["idle", "starting", "running", "recovering", "stopping", "fault"]
+    },
+    "MaintenanceState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["release", "pendingActions", "pendingTransactions", "blockers"],
+      "properties": {
+        "release": {
+          "type": "string",
+          "enum": ["never-acquired", "owned", "releasing", "released", "unconfirmed"]
+        },
+        "pendingActions": { "type": "integer", "minimum": 0 },
+        "pendingTransactions": { "type": "integer", "minimum": 0 },
+        "blockers": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "NativeRunIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gameId", "nativeDomain", "nativeId", "kind"],
+      "properties": {
+        "gameId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+        "nativeDomain": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nativeId": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "kind": { "type": "string", "enum": ["battle", "activity"] }
+      }
+    },
+    "CapabilitiesResponse": {
+      "type": "object",
+      "required": ["protocol", "game_id", "version", "role", "ready", "readonly_endpoints", "control_ops"],
+      "properties": {
+        "protocol": { "const": "coop-bridge/v1" },
+        "game_id": { "type": "string" },
+        "version": { "type": "string" },
+        "role": { "$ref": "#/$defs/Role" },
+        "ready": { "type": "boolean" },
+        "readonly_endpoints": { "type": "array", "items": { "type": "string" } },
+        "control_ops": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "PeerSnapshot": {
+      "type": "object",
+      "required": ["actor_id", "name", "running", "location", "active_job", "permissions"],
+      "properties": {
+        "actor_id": { "type": "string" },
+        "name": { "type": "string" },
+        "persona": { "type": "string" },
+        "running": { "type": "boolean" },
+        "phase": { "type": "string" },
+        "location": { "type": "string" },
+        "tile": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 },
+        "vitals": {
+          "type": "object",
+          "properties": {
+            "hp": { "type": "integer" },
+            "max_hp": { "type": "integer" },
+            "energy": { "type": "integer" },
+            "max_energy": { "type": "integer" }
+          }
+        },
+        "free_slots": { "type": "integer" },
+        "money": { "type": "integer" },
+        "separate_wallets": { "type": "boolean" },
+        "active_job": { "type": "string" },
+        "goal": { "type": "string" },
+        "blocked_reason": { "type": "string" },
+        "last_ack": { "type": "string" },
+        "permissions": { "type": "array", "items": { "type": "string" } },
+        "verified_ledger": { "type": "object", "additionalProperties": { "type": "integer" } }
+      }
+    },
+    "ObserveResponse": {
+      "type": "object",
+      "required": [
+        "protocol",
+        "observed_at",
+        "revision",
+        "session_id",
+        "game_id",
+        "role",
+        "ready",
+        "phase",
+        "maintenance",
+        "live_state"
+      ],
+      "properties": {
+        "protocol": { "const": "coop-bridge/v1" },
+        "observed_at": { "type": "integer" },
+        "revision": { "type": "integer", "minimum": 0 },
+        "session_id": { "type": "string", "minLength": 1 },
+        "game_id": { "type": "string" },
+        "run_identity": { "oneOf": [{ "$ref": "#/$defs/NativeRunIdentity" }, { "type": "null" }] },
+        "role": { "$ref": "#/$defs/Role" },
+        "ready": { "type": "boolean" },
+        "phase": { "$ref": "#/$defs/Phase" },
+        "storage": {
+          "type": "object",
+          "properties": {
+            "game_path": { "type": "string" },
+            "saves_path": { "type": "string" }
+          }
+        },
+        "maintenance": { "$ref": "#/$defs/MaintenanceState" },
+        "live_state": { "type": "object" },
+        "game_data": { "type": "object" }
+      }
+    },
+    "ControlRequest": {
+      "type": "object",
+      "required": ["session_id", "command_id", "op"],
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1 },
+        "command_id": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "op": {
+          "type": "string",
+          "enum": ["pause", "resume", "set_goal", "advise", "set_perms", "set_budget"]
+        },
+        "peer_id": { "type": "string" },
+        "peer_name": { "type": "string" },
+        "text": { "type": "string", "maxLength": 400 },
+        "key": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "gold_limit": { "type": "integer", "minimum": 0, "maximum": 50000 }
+      }
+    },
+    "CommandReceipt": {
+      "type": "object",
+      "required": ["protocol", "command_id", "session_id", "command_status"],
+      "properties": {
+        "protocol": { "const": "coop-bridge/v1" },
+        "command_id": { "type": "string" },
+        "session_id": { "type": "string" },
+        "command_status": { "type": "string", "enum": ["accepted", "committed", "rejected"] },
+        "rejection_code": { "type": "string" },
+        "op": { "type": "string" },
+        "peer_id": { "type": "string" },
+        "order_id": { "type": "string" },
+        "detail": { "type": "string" },
+        "at": { "type": "integer" }
+      }
+    },
+    "ChatRequest": {
+      "type": "object",
+      "required": ["session_id", "command_id", "text"],
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1 },
+        "command_id": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "mode": { "type": "string", "enum": ["chat", "advice", "remember", "forget"] },
+        "peer_id": { "type": "string" },
+        "peer_name": { "type": "string" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 400 }
+      }
+    },
+    "BridgeEvent": {
+      "type": "object",
+      "required": ["seq", "at", "kind", "actor_id", "actor_name", "text"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1 },
+        "at": { "type": "integer" },
+        "kind": {
+          "type": "string",
+          "enum": ["milestone", "highlight", "alert", "peer_chat", "peer_online", "order_ack", "usage"]
+        },
+        "actor_id": { "type": "string" },
+        "actor_name": { "type": "string" },
+        "text": { "type": "string" },
+        "data": { "type": "object" }
+      }
+    },
+    "EventsResponse": {
+      "type": "object",
+      "required": ["protocol", "after", "next_cursor", "events"],
+      "properties": {
+        "protocol": { "const": "coop-bridge/v1" },
+        "after": { "type": "integer", "minimum": 0 },
+        "next_cursor": { "type": "integer", "minimum": 0 },
+        "events": { "type": "array", "items": { "$ref": "#/$defs/BridgeEvent" } }
+      }
+    }
+  }
+}

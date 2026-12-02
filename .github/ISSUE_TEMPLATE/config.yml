@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 常见问题 / FAQ
+    url: https://github.com/dy0000/game-sidekick#常见问题
+    about: 安装、小屋、API Key、Python、存档相关的问题先看这里 / Install, cabins, API key, Python and save questions
+  - name: English FAQ
+    url: https://github.com/dy0000/game-sidekick/blob/main/README.en.md#faq
+    about: The same FAQ in English

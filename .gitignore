@@ -1,0 +1,33 @@
+# Secrets & local runtime configs
+.env
+.env.*
+!.env.example
+.local.json
+*token*.txt
+config.json
+
+# Build artifacts
+bin/
+obj/
+*.dll
+*.exe
+*.pdb
+*.nupkg
+*.zip
+
+# Databases, saves, logs & temp verification artifacts
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.jsonl
+work/
+outputs/
+user-data/
+Saves/
+data/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+Thumbs.db

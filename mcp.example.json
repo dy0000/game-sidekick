@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "game-sidekick": {
+      "command": "python",
+      "args": ["path/to/game-sidekick/sdk/mcp/server.py"]
+    }
+  }
+}

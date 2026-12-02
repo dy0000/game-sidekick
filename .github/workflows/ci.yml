@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  python-and-shell:
+    name: Python SDK / MCP / Memory / WebUI & Shell Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run WebUI security & HTTP tests
+        run: python -m unittest discover -s webui -v
+
+      - name: Run Python SDK & MCP server tests
+        run: python -m unittest discover -s sdk -v
+
+      - name: Run pluggable memory provider tests
+        run: python -m unittest discover -s examples/memory-provider-python -v
+
+      - name: Validate shell scripts syntax & LF line endings
+        run: |
+          bash -n adapters/stardew-valley/installer/install.sh
+          bash -n webui/start-webui.sh
+          bash -n webui/start-voice.sh
+          ! grep -U $'\r' adapters/stardew-valley/installer/install.sh webui/start-webui.sh webui/start-voice.sh
+
+      - name: Repository hygiene check (no secrets or compiled binaries)
+        run: |
+          test -z "$(find . -maxdepth 6 -name '.env' -not -path './.git/*')"
+          test -z "$(find . -maxdepth 6 \( -name '*.dll' -o -name '*.exe' -o -name '*.pdb' \) -not -path './.git/*')"
+
+  stardew-domain-checks:
+    name: Stardew Valley Co-op Domain Checks (.NET)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run Together.DomainChecks --coop
+        env:
+          DOTNET_ROLL_FORWARD: Major
+        run: dotnet run --project adapters/stardew-valley/tests/Together.DomainChecks.csproj -- --coop

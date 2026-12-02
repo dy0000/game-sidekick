@@ -1,0 +1,109 @@
+name: Bug 反馈 / Bug report
+description: AI 伙伴不进房、报错、卡住或行为不对 / Farmhands do not join, errors, freezes or wrong behaviour
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。游戏出问题后先别重开（重开会覆盖日志），按下面的说明拿到 SMAPI 日志再提交。
+        Thanks for reporting. Do not restart the game before you grab the SMAPI log (a restart overwrites it).
+
+  - type: input
+    id: game-version
+    attributes:
+      label: 游戏版本 / Game version
+      description: 主菜单左下角可以看到 / Shown at the bottom left of the title screen
+      placeholder: "1.6.15"
+    validations:
+      required: true
+
+  - type: input
+    id: smapi-version
+    attributes:
+      label: SMAPI 版本 / SMAPI version
+      description: SMAPI 控制台窗口第一行 / First line of the SMAPI console window
+      placeholder: "4.5.2"
+    validations:
+      required: true
+
+  - type: input
+    id: mod-version
+    attributes:
+      label: Game Sidekick 版本 / Game Sidekick version
+      placeholder: "0.8.3"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统 / OS
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS
+        - Linux / Steam Deck
+        - 其他 / Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: package
+    attributes:
+      label: 安装包 / Package
+      options:
+        - 轻量版 / Light package
+        - 完整版（含 SMAPI）/ Full package (with SMAPI)
+        - 从源码构建 / Built from source
+    validations:
+      required: true
+
+  - type: input
+    id: model
+    attributes:
+      label: 使用的模型服务 / Model provider
+      description: 没填 API Key 就写「无」。不要贴出你的 API Key。 / Write "none" if you play without an API key. Never paste your key.
+      placeholder: "无 / none, DeepSeek deepseek-flash, Ollama qwen3:14b ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么，你期望发生什么 / What happened and what you expected
+      placeholder: |
+        发生了：进房 1 分钟后 AI 伙伴还没进来
+        期望：10 到 20 秒内自动进房
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      placeholder: |
+        1. 双击桌面快捷方式启动游戏
+        2. 合作 -> 主持，进入有 2 间空小屋的存档
+        3. 等待 1 分钟
+    validations:
+      required: true
+
+  - type: textarea
+    id: smapi-log
+    attributes:
+      label: SMAPI 日志 / SMAPI log
+      description: |
+        日志文件在 `%APPDATA%\StardewValley\ErrorLogs\SMAPI-latest.txt`。推荐上传到 https://smapi.io/log 后把链接贴在这里，也可以把文件直接拖进这个输入框作为附件。
+        The log is at `%APPDATA%\StardewValley\ErrorLogs\SMAPI-latest.txt` (macOS / Linux: `~/.config/StardewValley/ErrorLogs/SMAPI-latest.txt`). Upload it at https://smapi.io/log and paste the link here, or drag the file into this box to attach it.
+      placeholder: "https://smapi.io/log/..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 其他信息 / Anything else
+      description: 截图、录屏、同时装的其他 Mod 等 / Screenshots, recordings, other mods you have installed
+    validations:
+      required: false

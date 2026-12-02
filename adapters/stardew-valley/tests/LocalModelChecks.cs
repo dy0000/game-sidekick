@@ -1,0 +1,52 @@
+using System.Text.Json;
+using Together;
+internal static class LocalModelChecks {
+    public static void Run(Action<bool,string> check) {
+        using var direct=JsonDocument.Parse("{\"choices\":[{\"finish_reason\":\"tool_calls\"}]}");
+        check(LocalModelEndpoint.Response(direct.RootElement).GetProperty("choices").GetArrayLength()==1,"standard model tool response remains supported");
+        using var wrapped=JsonDocument.Parse("{\"success\":true,\"data\":{\"choices\":[{\"finish_reason\":\"tool_calls\"}]}}");
+        check(LocalModelEndpoint.Response(wrapped.RootElement).GetProperty("choices")[0].GetProperty("finish_reason").GetString()=="tool_calls","studio gateway unwraps native tool replies without converting them to chat text");
+        foreach(var json in new[]{"{\"success\":false,\"data\":{\"choices\":[]}}","{\"data\":{\"error\":{}}}"}) {
+            using var failed=JsonDocument.Parse(json);bool rejected=false;try{LocalModelEndpoint.Response(failed.RootElement);}catch(InvalidOperationException){rejected=true;}
+            check(rejected,"gateway failure cannot masquerade as a successful tool reply");
+        }
+        check(LocalModelEndpoint.SupportsThinkingParam("https://api.deepseek.com/chat/completions","deepseek-chat"),"DeepSeek official endpoint enables thinking parameter");
+        check(!LocalModelEndpoint.SupportsThinkingParam("https://api.openai.com/v1/chat/completions","gpt-4o-mini"),"OpenAI endpoint omits DeepSeek-only thinking parameter");
+        check(!LocalModelEndpoint.SupportsThinkingParam("http://127.0.0.1:11434/v1/chat/completions","qwen3:14b"),"Local Ollama endpoint omits DeepSeek-only thinking parameter");
+        string tmpEnv=Path.Combine(Path.GetTempPath(),$"sidekick-endpoint-check-{Guid.NewGuid():N}.env");
+        try {
+            File.WriteAllText(tmpEnv,"DEEPSEEK_BASE_URL=http://127.0.0.1:11434/v1\n");
+            check(LocalModelEndpoint.Completions(tmpEnv)=="http://127.0.0.1:11434/v1/chat/completions","Ollama loopback base URL resolves cleanly to /v1/chat/completions");
+            check(LocalModelEndpoint.IsLoopbackEndpoint(tmpEnv),"Ollama loopback endpoint is recognized for keyless local inference");
+            File.WriteAllText(tmpEnv,"OPENAI_BASE_URL=https://api.openai.com/v1/chat/completions\n");
+            check(LocalModelEndpoint.Completions(tmpEnv)=="https://api.openai.com/v1/chat/completions","endpoint already ending in /chat/completions is not double-appended");
+            check(LocalModelEndpoint.EndpointUrl(tmpEnv,"responses")=="https://api.openai.com/v1/responses","switching to responses mode cleanly rewrites /chat/completions to /responses");
+            File.WriteAllText(tmpEnv,"OPENAI_BASE_URL=https://api.openai.com/v1/responses\n");
+            check(LocalModelEndpoint.EndpointUrl(tmpEnv,"chat_completions")=="https://api.openai.com/v1/chat/completions","switching to chat_completions cleanly rewrites /responses to /chat/completions");
+        } finally { if(File.Exists(tmpEnv))File.Delete(tmpEnv); }
+        var convertedTools=FarmhandPlanner.ConvertToolsForResponses(new object[]{new{type="function",function=new{name="coop.water",description="浇水",parameters=new{type="object"}}}});
+        using(var td=JsonDocument.Parse(JsonSerializer.Serialize(convertedTools[0]))) {
+            check(td.RootElement.GetProperty("type").GetString()=="function"&&td.RootElement.GetProperty("name").GetString()=="coop.water","Responses tool converter flattens function schema cleanly");
+        }
+        var respReq=FarmhandPlanner.BuildResponsesPayload("gpt-4o-mini","规则文本","{\"name\":\"测试\"}",new{day=1},convertedTools,220);
+        using(var rdoc=JsonDocument.Parse(JsonSerializer.Serialize(respReq))) {
+            string instr=rdoc.RootElement.GetProperty("instructions").GetString()??"";
+            var inp=rdoc.RootElement.GetProperty("input");
+            check(instr.Contains("规则文本")&&instr.Contains("人格：{\"name\":\"测试\"}")&&inp.GetArrayLength()==1&&inp[0].GetProperty("role").GetString()=="user","Responses payload folds persona prefix into instructions with single user message");
+        }
+        using(var respPlan=JsonDocument.Parse("{\"output\":[{\"type\":\"function_call\",\"name\":\"coop.say\",\"arguments\":\"{\\\"text\\\":\\\"我去浇水啦\\\"}\"},{\"type\":\"function_call\",\"name\":\"coop.water\",\"arguments\":\"{\\\"batch_size\\\":6}\"}],\"usage\":{\"input_tokens\":800,\"input_tokens_details\":{\"cached_tokens\":640}}}")) {
+            var parsed=FarmhandPlanner.ParseResponsesPlan(respPlan.RootElement);
+            var cache=FarmhandPlanner.ReadCache(respPlan.RootElement);
+            check(parsed.Calls.Length==1&&parsed.Calls[0].Name=="coop.water"&&parsed.Speech=="我去浇水啦","Responses plan parser extracts function_call and coop.say");
+            check(cache.Input==800&&cache.Hit==640,"ReadCache parses Responses API input_tokens and cached_tokens");
+        }
+        using(var respChat=JsonDocument.Parse("{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"{\\\"reply\\\":\\\"好的，马上去！\\\"}\"}]}]}")) {
+            check(FarmhandPlanner.ParseResponsesText(respChat.RootElement).Contains("马上去"),"Responses text parser extracts output_text from message content");
+        }
+        var offlineMem=new HttpSidekickMemory("http://127.0.0.1:1","ns:test");
+        check(!offlineMem.InCooldown,"HTTP memory starts outside cooldown");
+        offlineMem.Note(1,"find","test 1");
+        offlineMem.Note(1,"find","test 2");
+        check(offlineMem.InCooldown,"HTTP memory enters short cooldown after repeated failures to protect game loop");
+    }
+}
