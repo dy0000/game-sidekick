@@ -171,3 +171,7 @@ DOTNET_ROLL_FORWARD=Major dotnet run --project adapters/stardew-valley/tests/Tog
 ## License
 
 This project is licensed under the [MIT License](LICENSE).
+
+## Community
+
+This open-source project is linked with and recognizes the [LINUX DO](https://linux.do/) community.
