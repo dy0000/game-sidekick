@@ -2312,6 +2312,12 @@ internal sealed partial class CoopHostDirector {
                     foreach(string key in workBatch)retryAfter[key]=workUntil;
                 }
             }
+            if(action.status=="failed"&&action.error!="energy_reserve_reached"&&dayDir is {} failDir) {
+                string failLine=JsonSerializer.Serialize(new{day=Day,game_time=Time,unix_ms=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    speaker=Player.Name,target="system",kind="action_failed",skill=action.skill,key=actionKey,map=Map,
+                    tile=new[]{Player.TilePoint.X,Player.TilePoint.Y},error=action.error??"",text=$"{action.skill} {actionKey} @ {Map}: {action.error}"},LogJson)+"\n";
+                WriteOptional(()=>{Directory.CreateDirectory(failDir);File.AppendAllText(Path.Combine(failDir,"events.jsonl"),failLine);});
+            }
             monitor.Log($"{actionKey}: {action.error}",LogLevel.Trace);
         }
         clearBatch=workBatch=Array.Empty<string>();
@@ -2329,7 +2335,7 @@ internal sealed partial class CoopHostDirector {
             return;
         }
         if(!config.CoopChat)return;
-        if(action.skill=="player.fish") {
+        if(action.skill=="player.fish"&&(action.status=="succeeded"||action.completed>0)) {
             int caught=Math.Max(0,FarmhandCompanion.NativeFishCount()-priorFishCount);
             ShareHighlight(string.Concat(FarmhandCompanion.FishingFinds(priorBag,actionKey["fish:".Length..],caught,action,includeOrdinary:false)
                 .Select(f=>f.Fact)));

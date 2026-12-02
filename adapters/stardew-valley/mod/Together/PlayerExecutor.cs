@@ -302,13 +302,37 @@ public sealed partial class PlayerExecutor {
         var box=Game1.player.GetBoundingBox();box.Offset(p.X*64+32-box.Center.X,p.Y*64+40-box.Center.Y);
         return NativeBodyPassable(l,box);
     }
-    private static readonly System.Reflection.FieldInfo? desertMerchantBoundsField=typeof(StardewValley.Locations.Desert).GetField("desertMerchantBounds",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+    private const System.Reflection.BindingFlags NativeFieldFlags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic;
+    private static readonly System.Reflection.FieldInfo? desertMerchantBoundsField=typeof(StardewValley.Locations.Desert).GetField("desertMerchantBounds",NativeFieldFlags);
+    private static readonly System.Reflection.FieldInfo? mountainLandslideField=typeof(StardewValley.Locations.Mountain).GetField("landslide",NativeFieldFlags);
+    private static readonly System.Reflection.FieldInfo? mountainLandslideRectField=typeof(StardewValley.Locations.Mountain).GetField("landSlideRect",NativeFieldFlags);
+    private static readonly System.Reflection.FieldInfo? mountainRailroadBlockedField=typeof(StardewValley.Locations.Mountain).GetField("railroadAreaBlocked",NativeFieldFlags);
+    private static readonly System.Reflection.FieldInfo? mountainRailroadRectField=typeof(StardewValley.Locations.Mountain).GetField("railroadBlockRect",NativeFieldFlags);
+    private static readonly System.Reflection.FieldInfo? islandNorthBoulderField=typeof(StardewValley.Locations.IslandNorth).GetField("boulderPosition",NativeFieldFlags);
+    private static readonly System.Reflection.FieldInfo? islandSouthExitsBlockedField=typeof(StardewValley.Locations.IslandSouth).GetField("_exitsBlocked",NativeFieldFlags);
+    private static readonly System.Reflection.FieldInfo? islandSouthTurtle1Field=typeof(StardewValley.Locations.IslandSouth).GetField("turtle1Spot",NativeFieldFlags);
+    private static readonly System.Reflection.FieldInfo? islandSouthTurtle2Field=typeof(StardewValley.Locations.IslandSouth).GetField("turtle2Spot",NativeFieldFlags);
+    private static readonly System.Reflection.FieldInfo? beachOldMarinerField=typeof(StardewValley.Locations.Beach).GetField("oldMariner",NativeFieldFlags);
     internal static bool NativeBodyPassable(GameLocation l,Rectangle box) {
-        // Desert overrides only the short collision overload. The long read-only
-        // overload bypasses its merchant rectangle, so include that native body.
+        // Six GameLocation subclasses override only the 6-arg isCollidingPosition
+        // overload; the 10-arg skipCollisionEffects overload bypasses their native
+        // blocker rectangles (Mountain landslide/railroad, Desert merchant, Island
+        // cave boulder & turtles, Beach Old Mariner, Railroad train).
         if(l is StardewValley.Locations.Desert) {
             if(desertMerchantBoundsField?.GetValue(l) is not Rectangle merchant)throw new InvalidOperationException("native_desert_collision_schema_changed");
             if(merchant.Intersects(box))return false;
+        } else if(l is StardewValley.Locations.Mountain) {
+            if(mountainLandslideField?.GetValue(l) is Netcode.NetBool {Value:true}&&mountainLandslideRectField?.GetValue(l) is Rectangle slide&&slide.Intersects(box))return false;
+            if(mountainRailroadBlockedField?.GetValue(l) is Netcode.NetBool {Value:true}&&mountainRailroadRectField?.GetValue(l) is Rectangle rr&&rr.Intersects(box))return false;
+        } else if(l is StardewValley.Locations.IslandNorth islandNorth) {
+            if(!islandNorth.caveOpened.Value&&islandNorthBoulderField?.GetValue(l) is Rectangle boulder&&boulder.Intersects(box))return false;
+        } else if(l is StardewValley.Locations.IslandSouth islandSouth) {
+            if(islandSouthExitsBlockedField?.GetValue(l) is true&&islandSouthTurtle1Field?.GetValue(l) is Rectangle t1&&t1.Intersects(box))return false;
+            if(!islandSouth.westernTurtleMoved.Value&&islandSouthTurtle2Field?.GetValue(l) is Rectangle t2&&t2.Intersects(box))return false;
+        } else if(l is StardewValley.Locations.Beach) {
+            if(beachOldMarinerField?.GetValue(l) is Character mariner&&mariner.GetBoundingBox().Intersects(box))return false;
+        } else if(l is StardewValley.Locations.Railroad railroad) {
+            if(!Game1.eventUp&&railroad.train.Value is {} train&&train.getBoundingBox().Intersects(box))return false;
         }
         return !l.isCollidingPosition(box,Game1.viewport,true,0,false,Game1.player,false,false,false,true);
     }
