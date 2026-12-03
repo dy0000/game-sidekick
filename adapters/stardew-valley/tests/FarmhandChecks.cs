@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Together;
 
@@ -65,12 +66,14 @@ internal static class FarmhandChecks {
 
         // 7. Native tool catalog permission gating & argument validation
         var restricted=new CoopPermissions{AllowHarvest=false,AllowShipping=false,AllowFishing=false,AllowMining=false,AllowGreenhouse=false};
-        var ctx=new CoopToolContext(true,true,true,true,true,true,true,true,true,true,true,true,true,true,new[]{"Forest"});
-        var builtJson=JsonSerializer.Serialize(CoopToolCatalog.BuildTools(restricted,ctx));
+        var builtTools=JsonSerializer.SerializeToUtf8Bytes(CoopToolCatalog.BuildTools(restricted));
+        check(builtTools.SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(CoopToolCatalog.BuildTools(restricted))),
+            "coop tools: repeated calls with the same permissions produce identical JSON");
+        var builtJson=Encoding.UTF8.GetString(builtTools);
         check(!builtJson.Contains("coop.ship_items")&&!builtJson.Contains("coop.fish")&&!builtJson.Contains("coop.mine"),"coop tools: unauthorized tools are omitted from model schema");
-        check(CoopHostDirector.BuildHostTools(shipSurplus:true).Keys.SequenceEqual(new[]{"host.ship_surplus"})&&
-            CoopHostDirector.BuildHostTools(shipAndDonate:true).Keys.SequenceEqual(new[]{"host.ship_and_donate"})&&
-            CoopHostDirector.BuildHostTools(shipAndDonate:true,shipSurplus:true).Keys.ToHashSet().SetEquals(new[]{"host.ship_surplus","host.ship_and_donate"}),
+        check(CoopHostDirector.AvailableHostTools(shipSurplus:true).SequenceEqual(new[]{"host.ship_surplus"})&&
+            CoopHostDirector.AvailableHostTools(shipAndDonate:true).SequenceEqual(new[]{"host.ship_and_donate"})&&
+            CoopHostDirector.AvailableHostTools(shipAndDonate:true,shipSurplus:true).ToHashSet().SetEquals(new[]{"host.ship_surplus","host.ship_and_donate"}),
             "host tools: surplus shipping and donation or processing are independently available");
         var storageOnly=new CoopPermissions{AllowStorage=true,AllowMining=false};
         var miningOnly=new CoopPermissions{AllowStorage=false,AllowMining=true};
@@ -96,6 +99,11 @@ internal static class FarmhandChecks {
         check(!CoopToolCatalog.ValidateCall("coop.festival",JsonSerializer.SerializeToElement(new{mode="traditional"}),restricted).Ok,"coop festival: blocked when AllowFestival=false");
         check(!CoopToolCatalog.ValidateCall("coop.procure",JsonSerializer.SerializeToElement(new{shop="SeedShop",item="(O)472",count=5,max_unit_price=20}),restricted).Ok,"coop spend: blocked when AllowSpending=false");
         var spendPerms=new CoopPermissions{AllowFestival=true,AllowSpending=true,DailyGoldLimit=500};
+        var spendTools=JsonSerializer.Serialize(CoopToolCatalog.BuildTools(spendPerms));
+        check(!JsonSerializer.Serialize(CoopToolCatalog.BuildTools(new(){AllowSpending=true,DailyGoldLimit=0})).Contains("coop.procure")&&
+            spendTools.Contains("coop.procure")&&spendTools==JsonSerializer.Serialize(CoopToolCatalog.BuildTools(new(){
+                AllowFestival=true,AllowSpending=true,DailyGoldLimit=937
+            })),"coop tools: procurement requires a positive budget and its schema does not include the current limit");
         check(CoopToolCatalog.ValidateCall("coop.festival",JsonSerializer.SerializeToElement(new{mode="night_market"}),spendPerms).Ok,"coop festival: night_market allowed when AllowFestival=true");
         foreach(string mode in new[]{"desert","desert_willy"})
             check(CoopToolCatalog.ValidateCall("coop.festival",JsonSerializer.SerializeToElement(new{mode}),spendPerms).Ok,$"coop festival: {mode} allowed when AllowFestival=true");

@@ -18,18 +18,41 @@ if(args.SequenceEqual(new[]{"--coop"})) {
         "Wall detour takes 10 steps with two turns and a sealed wall is unreachable");
     FarmhandChecks.Run((value,label)=>{if(!value)throw new Exception(label);Console.WriteLine("PASS: "+label);});
     LocalModelChecks.Run((value,label)=>{if(!value)throw new Exception(label);Console.WriteLine("PASS: "+label);});
-    var hostTools=CoopHostDirector.BuildHostTools(fish:true,forage:true);
-    Check(CoopHostDirector.BuildHostTools().Count==0&&hostTools.Keys.OrderBy(k=>k).SequenceEqual(new[]{"host.fish","host.forage"}),
-        "Host only advertises available strategic actions");
-    string?[] HelpTaskEnum(int dry,int ripe)=>JsonSerializer.SerializeToElement(CoopToolCatalog.HostHelpTool(CoopToolCatalog.FarmHelpTasks(dry,ripe)))
-        .GetProperty("function").GetProperty("parameters").GetProperty("properties").GetProperty("task").GetProperty("enum")
-        .EnumerateArray().Select(task=>task.GetString()).ToArray();
-    var help=JsonSerializer.SerializeToElement(CoopToolCatalog.HostHelpTool(CoopToolCatalog.FarmHelpTasks(30,16))).GetProperty("function");
-    Check(help.GetProperty("name").GetString()=="host.ask_help"&&
-        help.GetProperty("parameters").GetProperty("required").EnumerateArray().Select(k=>k.GetString()).SequenceEqual(new[]{"task"})&&
-        CoopToolCatalog.FarmHelpTasks(29,15).Length==0&&HelpTaskEnum(30,15).SequenceEqual(new[]{"water"})&&
-        HelpTaskEnum(29,16).SequenceEqual(new[]{"harvest"})&&HelpTaskEnum(30,16).SequenceEqual(new[]{"water","harvest"}),
-        "Host help requires a task and advertises only crop jobs at their workload thresholds");
+    var hostTools=CoopHostDirector.StableHostTools();
+    JsonElement Function(object tool)=>JsonSerializer.SerializeToElement(tool).GetProperty("function");
+    string? ToolName(JsonElement function)=>function.GetProperty("name").GetString();
+    var hostFunctions=hostTools.Select(Function).ToDictionary(f=>ToolName(f)!);
+    JsonElement HostParameters(string name)=>hostFunctions[name].GetProperty("parameters");
+    IEnumerable<string?> Required(JsonElement parameters)=>parameters.GetProperty("required").EnumerateArray().Select(p=>p.GetString());
+    Check(hostFunctions.Keys.ToHashSet().SetEquals(new[]{"host.crops","host.buy_seeds","host.fish","host.mine","host.clear_farm","host.forage",
+            "host.build","host.ship_surplus","host.ship_and_donate","host.shop_upgrades","host.eat","host.ask_help"})&&
+        JsonSerializer.SerializeToUtf8Bytes(hostTools).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(CoopHostDirector.StableHostTools())),
+        "Host supplies all 12 tools with identical JSON across calls");
+    var available=CoopHostDirector.AvailableHostTools(fish:true,forage:true);
+    Check(CoopHostDirector.AvailableHostTools().Length==0&&available.SequenceEqual(new[]{"host.fish","host.forage"}),
+        "Host marks only available strategic actions as callable");
+    var clearOnly=CoopHostDirector.AvailableHostTools(clearFarm:true);
+    var clearScopes=new[]{"crops"};
+    Check(CoopHostDirector.LocalHostTool(CoopHostDirector.AvailableHostTools(forage:true),clearScopes)=="host.forage"&&
+        CoopHostDirector.LocalHostTool(clearOnly,clearScopes)=="host.clear_farm"&&
+        CoopHostDirector.LocalHostTool(clearOnly,new[]{"crops","blueprint"})==null&&
+        CoopHostDirector.LocalHostTool(CoopHostDirector.AvailableHostTools(fish:true),clearScopes)==null&&
+        CoopHostDirector.LocalHostTool(available,clearScopes)==null,
+        "Host chooses locally only when a single action needs no model choice");
+    var helpTasks=CoopToolCatalog.FarmHelpTasks(30,15);
+    Check(CoopToolCatalog.FarmHelpTasks(29,15).Length==0&&helpTasks.SequenceEqual(new[]{"water"})&&
+        CoopToolCatalog.FarmHelpTasks(29,16).SequenceEqual(new[]{"harvest"})&&
+        CoopToolCatalog.FarmHelpTasks(30,16).SequenceEqual(new[]{"water","harvest"}),
+        "Host help makes crop jobs available at their workload thresholds");
+    foreach(var (name,property,choices) in new[]{
+        ("host.clear_farm","scope",new[]{"crops","blueprint"}),("host.ask_help","task",new[]{"water","harvest"})
+    }) {
+        var parameters=HostParameters(name);
+        var field=parameters.GetProperty("properties").GetProperty(property);
+        Check(Required(parameters).SequenceEqual(new[]{property})&&field.GetProperty("type").GetString()=="string"&&
+            field.GetProperty("enum").EnumerateArray().Select(p=>p.GetString()).SequenceEqual(choices),
+            $"{name} declares all supported {property} values independently of availability");
+    }
     int? ladderRetry=CoopMinePolicy.LadderRetrySeconds("no_reachable_revealed_ladder_mine_or_fight_first");
     string FloorStep(int elapsed,bool hasMonster=false)=>CoopMinePolicy.ChooseFloorStep(90,100,1400,6,hasMonster,
         elapsed>=(ladderRetry??0),hasNode:true,hasWeapon:true,hasPickaxe:true);
@@ -71,11 +94,7 @@ if(args.SequenceEqual(new[]{"--coop"})) {
             "(T)CopperWateringCan","(T)SteelWateringCan","(T)CopperAxe","(T)SteelAxe"})&&
         !CoopGearUpgrades.ClintTools(guest:false,safeWatering:false).Concat(CoopGearUpgrades.ClintTools(guest:true,safeWatering:false))
             .Any(t=>t.Kind==CoopToolLoadout.ToolKind.WateringCan),"Host and Guest Clint priorities keep the intended tool tiers and skip unsafe watering can upgrades");
-    var fishParameters=JsonSerializer.SerializeToElement(hostTools["host.fish"]).GetProperty("function").GetProperty("parameters");
     var waterMaps=new[]{"ForestRiver","ForestLake","Mountain","Beach","Town"};
-    Check(fishParameters.GetProperty("required").EnumerateArray().Any(p=>p.GetString()=="location")&&
-        fishParameters.GetProperty("properties").GetProperty("location").GetProperty("enum").EnumerateArray().Select(p=>p.GetString()).SequenceEqual(waterMaps),
-        "Host fishing offers five valley water choices including both Forest areas");
     Check(waterMaps.All(map=>CoopHostDirector.NormalizeHostFishLocation(map)==map)&&
         new string?[]{null,"","Forest","Farm","Desert","Town/Beach"}.All(map=>CoopHostDirector.NormalizeHostFishLocation(map)==null),
         "Host preserves the selected valley water choice and rejects ambiguous or invalid locations");
@@ -112,40 +131,44 @@ if(args.SequenceEqual(new[]{"--coop"})) {
         CoopBackpackPolicy.HighValueFish(true,0,60)&&!CoopBackpackPolicy.HighValueFish(true,1,59)&&!CoopBackpackPolicy.HighValueFish(false,4,100),
         "Guest saves high quality or valuable fish for storage while ordinary fish remain snack candidates");
     CoopLegendaryFish[] eligible={new("(O)775","Glacierfish","Forest"),new("(O)682","Mutant Carp","Sewer")};
-    var guestContext=new CoopToolContext(false,false,false,false,false,false,false,false,false,false,false,true,false,false,Array.Empty<string>());
-    JsonElement GearSchema(bool spending,bool eligibleGear)=>CoopToolCatalog.BuildTools(new(){AllowSpending=spending},guestContext with{CanUpgradeGear=eligibleGear})
-        .Select(tool=>JsonSerializer.SerializeToElement(tool).GetProperty("function")).SingleOrDefault(f=>f.GetProperty("name").GetString()=="coop.upgrade_gear");
-    var gearSchema=GearSchema(true,true).GetProperty("parameters");
-    Check(GearSchema(false,true).ValueKind==JsonValueKind.Undefined&&GearSchema(true,false).ValueKind==JsonValueKind.Undefined&&
-        !gearSchema.GetProperty("properties").EnumerateObject().Any()&&!gearSchema.GetProperty("additionalProperties").GetBoolean(),
-        "Guest gear schema requires spending permission and an eligible upgrade, and takes no arguments");
-    JsonElement FishSchema(object tool)=>JsonSerializer.SerializeToElement(tool).GetProperty("function").GetProperty("parameters");
-    JsonElement GuestFishSchema(CoopLegendaryFish[] fish)=>CoopToolCatalog.BuildTools(fishingPermissions,guestContext,waterMaps,fish)
-        .Select(tool=>JsonSerializer.SerializeToElement(tool).GetProperty("function")).Single(f=>f.GetProperty("name").GetString()=="coop.fish")
-        .GetProperty("parameters");
-    var targetedHost=FishSchema(CoopHostDirector.BuildHostTools(fish:true,eligibleLegendary:eligible)["host.fish"]);
-    var targetedGuest=GuestFishSchema(eligible);
-    Check(new[]{targetedHost,targetedGuest}.All(schema=>{
+    JsonElement[] GuestFunctions(CoopPermissions perms)=>CoopToolCatalog.BuildTools(perms).Select(Function).ToArray();
+    var gearSchema=GuestFunctions(new(){AllowSpending=true,DailyGoldLimit=0}).Single(f=>ToolName(f)=="coop.upgrade_gear").GetProperty("parameters");
+    Check(!GuestFunctions(new(){AllowSpending=false,DailyGoldLimit=500}).Any(f=>ToolName(f)=="coop.upgrade_gear")&&
+        !gearSchema.GetProperty("properties").EnumerateObject().Any()&&!Required(gearSchema).Any()&&
+        !gearSchema.GetProperty("additionalProperties").GetBoolean(),
+        "Guest gear schema depends on spending permission and takes no arguments");
+    var guestFish=GuestFunctions(fishingPermissions).Single(f=>ToolName(f)=="coop.fish").GetProperty("parameters");
+    foreach(var schema in new[]{HostParameters("host.fish"),guestFish}) {
         var props=schema.GetProperty("properties");
-        return schema.GetProperty("required").EnumerateArray().Select(p=>p.GetString()).SequenceEqual(new[]{"location"})&&
-            props.GetProperty("target_fish").GetProperty("enum").EnumerateArray().Select(p=>p.GetString()).SequenceEqual(eligible.Select(f=>f.Id))&&
-            props.GetProperty("location").GetProperty("enum").EnumerateArray().Any(p=>p.GetString()=="Sewer");
-    })&&!fishParameters.GetProperty("properties").TryGetProperty("target_fish",out _)&&
-        !GuestFishSchema(Array.Empty<CoopLegendaryFish>()).GetProperty("properties").TryGetProperty("target_fish",out _),
-        "Host and guest offer an optional target_fish enum and its destinations only when eligible");
+        Check(Required(schema).SequenceEqual(new[]{"location"})&&
+            new[]{"location","target_fish"}.All(name=>{
+                var field=props.GetProperty(name);
+                return field.GetProperty("type").GetString()=="string"&&!field.TryGetProperty("enum",out _);
+            }),"Fishing schema requires a location and allows an optional target_fish, both without dynamic enums");
+    }
     var glacier=JsonSerializer.SerializeToElement(new{location="ForestLake",target_fish="(O)775",casts=3});
     var carp=JsonSerializer.SerializeToElement(new{location="Sewer",target_fish="(O)682"});
     var wrongMap=JsonSerializer.SerializeToElement(new{location="Beach",target_fish="(O)775"});
-    var ordinaryForest=JsonSerializer.SerializeToElement(new{location="ForestLake"});
-    var ordinarySewer=JsonSerializer.SerializeToElement(new{location="Sewer"});
+    var unknownFish=JsonSerializer.SerializeToElement(new{location="ForestLake",target_fish="(O)999"});
+    var invalidTarget=JsonSerializer.SerializeToElement(new{location="ForestLake",target_fish=775});
+    JsonElement[] OrdinaryFishing(string location)=>new[]{
+        JsonSerializer.SerializeToElement(new{location}),
+        JsonSerializer.SerializeToElement(new{location,target_fish=(string?)null}),
+        JsonSerializer.SerializeToElement(new{location,target_fish=""}),
+        JsonSerializer.SerializeToElement(new{location,target_fish=" \t"})
+    };
+    var ordinaryForest=OrdinaryFishing("ForestLake");
+    var ordinarySewer=OrdinaryFishing("Sewer");
     foreach(var (role,resolve) in new (string,Func<JsonElement,CoopLegendaryFish[],(string Map,string Area,string Item,int Casts)?>)[]{
         ("Host",(args,fish)=>CoopHostDirector.ResolveHostFishCall(args,fish)),
         ("Guest",(args,fish)=>CoopToolCatalog.ResolveFishingCall(args,waterMaps,fish,1,8))
     }) {
+        Check(ordinaryForest.All(args=>resolve(args,eligible)==("Forest","Lake","",4))&&
+            ordinarySewer.All(args=>resolve(args,eligible)==null),
+            $"{role} fishing treats absent, null or blank targets as ordinary fishing at available locations");
         Check(resolve(glacier,eligible)==("Forest","","(O)775",3)&&resolve(carp,eligible)==("Sewer","","(O)682",4)&&
-            resolve(ordinaryForest,eligible)==("Forest","Lake","",4)&&resolve(ordinarySewer,eligible)==null&&
-            resolve(wrongMap,eligible)==null&&resolve(carp,Array.Empty<CoopLegendaryFish>())==null,
-            $"{role} fishing resolves eligible native targets with no area override and preserves ordinary area selection");
+            resolve(wrongMap,eligible)==null&&resolve(unknownFish,eligible)==null&&resolve(invalidTarget,eligible)==null,
+            $"{role} targeted fishing requires an eligible fish ID and its matching location");
     }
     Check(CoopFarmBlueprint.PlantableSeasonSeeds("spring",11).Select(s=>s.Item).SequenceEqual(new[]{"(O)472","(O)475","(O)474","(O)473"})&&
         CoopFarmBlueprint.SeasonSeedPlan("spring",11).Count==0,"Spring 11 seeds remain plantable while offline mode saves for strawberries");
@@ -154,19 +177,31 @@ if(args.SequenceEqual(new[]{"--coop"})) {
         "Offline morning advice assigns mining by role, regardless of player name");
     var seedItems=new[]{"(O)472","(O)475"};
     var buildingIds=new[]{"Cabin","Coop"};
-    var spendingTools=CoopHostDirector.BuildHostTools(seedItems:seedItems,buildableIds:new[]{"Cabin","Coop","Cabin"});
-    JsonElement Parameters(string name)=>JsonSerializer.SerializeToElement(spendingTools[name]).GetProperty("function").GetProperty("parameters");
-    var seedParameters=Parameters("host.buy_seeds");
+    var seedParameters=HostParameters("host.buy_seeds");
     var seedProperties=seedParameters.GetProperty("properties");
+    var itemParameter=seedProperties.GetProperty("item");
     var countParameter=seedProperties.GetProperty("count");
-    Check(seedParameters.GetProperty("required").EnumerateArray().Select(p=>p.GetString()).SequenceEqual(new[]{"item","count"})&&
-        seedProperties.GetProperty("item").GetProperty("enum").EnumerateArray().Select(p=>p.GetString()).SequenceEqual(seedItems)&&
+    Check(Required(seedParameters).SequenceEqual(new[]{"item","count"})&&
+        itemParameter.GetProperty("type").GetString()=="string"&&!itemParameter.TryGetProperty("enum",out _)&&
         countParameter.GetProperty("type").GetString()=="integer"&&countParameter.GetProperty("minimum").GetInt32()==1&&!countParameter.TryGetProperty("maximum",out _),
-        "Host seed purchases require an offered seed and a positive quantity bounded dynamically by open tiles and budget");
-    var buildParameters=Parameters("host.build");
-    Check(buildParameters.GetProperty("required").EnumerateArray().Select(p=>p.GetString()).SequenceEqual(new[]{"building_id"})&&
-        buildParameters.GetProperty("properties").GetProperty("building_id").GetProperty("enum").EnumerateArray().Select(p=>p.GetString()).SequenceEqual(buildingIds),
-        "Host construction requires one of the distinct offered blueprint IDs");
+        "Host seed purchase schema requires a seed ID and a positive quantity without dynamic bounds");
+    var buildParameters=HostParameters("host.build");
+    var buildingParameter=buildParameters.GetProperty("properties").GetProperty("building_id");
+    Check(Required(buildParameters).SequenceEqual(new[]{"building_id"})&&
+        buildingParameter.GetProperty("type").GetString()=="string"&&!buildingParameter.TryGetProperty("enum",out _)&&
+        !HostParameters("host.forage").GetProperty("properties").EnumerateObject().Any(),
+        "Host construction requires a building ID without a dynamic enum, and forage takes no arguments");
+    var farmTools=CoopHostDirector.AvailableHostTools(buySeeds:true,clearFarm:true,build:true,askHelp:true);
+    bool Valid(string name,object args)=>CoopHostDirector.ValidHostCall(new(name,JsonSerializer.SerializeToElement(args)),
+        farmTools,clearScopes,helpTasks,seedItems,buildingIds);
+    Check(!Valid("host.mine",new{})&&!Valid("host.build","Cabin")&&
+        Valid("host.clear_farm",new{scope="crops"})&&!Valid("host.clear_farm",new{scope="blueprint"})&&
+        Valid("host.ask_help",new{task="water"})&&!Valid("host.ask_help",new{task="harvest"})&&
+        Valid("host.build",new{building_id="Cabin"})&&!Valid("host.build",new{building_id="Barn"}),
+        "Host rejects unavailable tools, malformed arguments, and unavailable scopes, tasks and buildings");
+    Check(Valid("host.buy_seeds",new{item="(O)472",count=1})&&!Valid("host.buy_seeds",new{item="(O)473",count=1})&&
+        new[]{0,-1}.All(count=>!Valid("host.buy_seeds",new{item="(O)472",count})),
+        "Host seed purchases require an available seed and a positive count");
     var cabin=new CoopBuildingPlan("Cabin",61,21);
     var additional=new[]{(-2,0,1,2,true),(2,-1,2,1,false)};
     var clearance=BuildingPlanning.SiteClearanceTiles(new(cabin.X,cabin.Y),2,2,additional).ToArray();
@@ -188,8 +223,8 @@ if(args.SequenceEqual(new[]{"--coop"})) {
     Check(DeferredFacilities()==3&&DeferredFacilities(cabin)==0,
         "Facilities overlap the pending footprint, apron and additional tiles only until the building exists");
     var customPlan=FarmhandPlanner.BuildResponsesPayload("model","Choose one host action.","host",new{time=900},
-        FarmhandPlanner.ConvertToolsForResponses(hostTools.Values.ToArray()),220);
-    Check((string)customPlan["instructions"]=="Choose one host action.\n人格：host"&&((object[])customPlan["tools"]).Length==2,
+        FarmhandPlanner.ConvertToolsForResponses(hostTools),220);
+    Check((string)customPlan["instructions"]=="Choose one host action.\n人格：host"&&((object[])customPlan["tools"]).Length==12,
         "Responses planning uses caller rules with the host tool catalog");
     return;
 }

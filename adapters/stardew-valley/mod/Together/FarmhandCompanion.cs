@@ -91,12 +91,7 @@ internal sealed partial class FarmhandCompanion {
     internal int PeerClaimPacketsReceived=>peerClaimPacketsReceived;
     internal string ActiveJobKind=>job?.Kind??"";
     internal string[] CapabilityList()=>CoopProtocol.CapabilitiesFor(perms);
-    internal object[] CurrentAuthorizedToolSpecs() {
-        if(!Context.IsWorldReady)return Array.Empty<object>();
-        var (options,ctx)=ObserveJobs(Map());
-        var (locations,eligible)=GuestFishingOptions(options.FirstOrDefault(j=>j.Kind=="fish"));
-        return CoopToolCatalog.BuildTools(perms,ctx with{CanFish=locations.Length>0||eligible.Length>0},locations,eligible);
-    }
+    internal object[] CurrentAuthorizedToolSpecs()=>Context.IsWorldReady?CoopToolCatalog.BuildTools(perms):Array.Empty<object>();
     private readonly CoopEventRing? eventRing;
     internal (bool Ok,string Reason) TryLabProcure(string shop,string item,int count,int maxUnitPrice) {
         var args=JsonSerializer.SerializeToElement(new{shop,item,count,max_unit_price=maxUnitPrice});
@@ -106,9 +101,7 @@ internal sealed partial class FarmhandCompanion {
         var eval=CoopSpendPolicy.Evaluate(perms,dayGoldSpent,estCost,Game1.player.Money,Game1.player.useSeparateWallets);
         if(!eval.Ok)return (false,eval.Reason);
         if(!running||!OwnsGuest()||executor.Busy)return (false,"guest_not_ready_or_busy");
-        if(ResolveModelCall(new FarmhandPlanner.ToolCall("coop.procure",args),new List<Job>(),Map()) is not {} procureJob)
-            return (false,"resolve_failed");
-        Dispatch(procureJob);
+        Dispatch(ProcurementJob(Map(),args));
         return executor.Busy?(true,"dispatched"):(false,lastActionError.Length>0?lastActionError:"dispatch_failed");
     }
     internal bool StartFromUi(int deferDecisionMs=0) {
@@ -1162,14 +1155,12 @@ internal sealed partial class FarmhandCompanion {
 
     private (List<Job> Options,CoopToolContext Context) ObserveJobs(string map) {
         var list=new List<Job>();
-        bool canWater=false,canHarvest=false,canForage=false,canRefill=false,canClear=false,canPlant=false,canDeposit=false,canShip=false,canAnimal=false,canMachCollect=false,canMachLoad=false,canFish=false,canMine=false;
-        bool canBundle=false,canOrderDonate=false,canVolcano=false;
+        bool canForage=false,canMine=false,canVolcano=false;
         var player=Game1.player;
         bool needsRecovery=player.Stamina<=25||player.health<player.maxHealth*70/100;
         int? snackSlot=perms.AllowAutoEat&&(needsRecovery||player.Stamina<player.MaxStamina*.85f)?FindFoodSlot():null;
         if(snackSlot is int food)
             list.Add(new("eat",map,Slot:food));
-        bool canEat=list.Count>0;
         var exploreMaps=new List<string>();
         bool inValley=!IsDesertMap(map)&&!IsIslandMap(map)&&map!="SkullCave"&&!IsVolcanoMap(map)&&Game1.currentLocation is not MineShaft;
         var gear=inValley&&GearShopWindow()?FindGearUpgrade(map):null;
@@ -1178,28 +1169,27 @@ internal sealed partial class FarmhandCompanion {
             if(perms.AllowStorage&&FindChestWithSnacks() is {} snacks)
                 list.Insert(0,new("withdraw_snack",map,snacks.Tile,Destination:snacks.Location.NameOrUniqueName));
         }
-        if(map==Home()){list.Add(new("travel",map,Destination:"Farm"));return (list,new(false,false,false,false,false,false,false,false,false,false,false,false,false,canEat,Array.Empty<string>(),CanUpgradeGear:gear!=null));}
+        if(map==Home()){list.Add(new("travel",map,Destination:"Farm"));return (list,new(Array.Empty<string>()));}
 
         if(Game1.currentLocation is VolcanoDungeon) {
             bool leave=MustLeaveVolcano();
             list.Add(new(leave?"volcano_leave":"volcano",map,Destination:"IslandNorth"));
-            return (list,new(false,false,false,false,false,false,false,false,false,false,false,false,false,canEat,Array.Empty<string>(),CanVolcano:!leave));
+            return (list,new(Array.Empty<string>(),CanVolcano:!leave));
         }
         if(map=="Caldera") {
             list.Add(new("travel",map,Destination:"IslandNorth"));
-            return (list,new(false,false,false,false,false,false,false,false,false,false,false,false,false,canEat,Array.Empty<string>()));
+            return (list,new(Array.Empty<string>()));
         }
 
         // Inside a generated MineShaft: always prioritize safe exit on danger/curfew/full-bag, otherwise continue floor loop.
         if(Game1.currentLocation is MineShaft) {
             if(MustLeaveMine()) {
                 list.Add(new("mine_leave",map,Destination:MineLeaveTarget()));
-                return (list,new(false,false,false,false,false,false,false,false,false,false,false,false,true,canEat,Array.Empty<string>()));
+                return (list,new(Array.Empty<string>()));
             }
             if(HasPickaxe()) {
-                canMine=true;
                 list.Add(new("mine",map,Destination:MineLeaveTarget(),Param:Math.Max(1,MineShaft.lowestLevelReached)));
-                return (list,new(false,false,false,false,false,false,false,false,false,false,false,false,true,canEat,Array.Empty<string>()));
+                return (list,new(Array.Empty<string>()));
             }
         }
 
@@ -1210,20 +1200,20 @@ internal sealed partial class FarmhandCompanion {
         bool hasScythe=HasScythe();
         if(perms.AllowStorage) {
             if(inValley&&FindDonatableBundleId() is int bundleId) {
-                canBundle=true;list.Add(new("bundle_donate",map,Destination:"CommunityCenter",Param:bundleId));
+                list.Add(new("bundle_donate",map,Destination:"CommunityCenter",Param:bundleId));
             }
             if(FindDonatableSpecialOrder() is {} ord) {
-                canOrderDonate=true;list.Add(new("order_donate",map,Destination:ord.Location,Mode:ord.DropBox,Item:ord.OrderKey));
+                list.Add(new("order_donate",map,Destination:ord.Location,Mode:ord.DropBox,Item:ord.OrderKey));
             }
         }
 
         // Storage deposit & shipping candidates when carrying storable cargo.
         int storableCount=CountDepositableItems();
         if(perms.AllowStorage&&storableCount>0&&(!room||storableCount>=8||farmer.MaxItems<=12&&FreeSlots()==2)&&FindReachableSharedChest()!=null) {
-            canDeposit=true;list.Add(new("deposit",map));
+            list.Add(new("deposit",map));
         }
         if(perms.AllowShipping&&CountShippableItems()>0&&(!room||CountShippableItems()>=8)) {
-            canShip=true;list.Add(new("ship",map));
+            list.Add(new("ship",map));
         }
 
         // Crop work on the Valley farm, in the Greenhouse, or on the island farm.
@@ -1239,8 +1229,8 @@ internal sealed partial class FarmhandCompanion {
                     if(can==null||can.WaterLeft>0) {
                         int maxBatch=Math.Min(can?.WaterLeft??10,10);
                         var batch=CoopCluster.SelectBatch((farmer.TilePoint.X,farmer.TilePoint.Y),dryTiles,maxBatch).Select(p=>new Point(p.X,p.Y)).ToArray();
-                        if(batch.Length>0){canWater=true;list.Add(new("water",map,batch[0],canSlot,Batch:batch));}
-                    } else if(FindRefill(location,canSlot) is {} refill){canRefill=true;list.Add(refill);}
+                        if(batch.Length>0){list.Add(new("water",map,batch[0],canSlot,Batch:batch));}
+                    } else if(FindRefill(location,canSlot) is {} refill){list.Add(refill);}
                 }
             } else if(perms.AllowWater&&!hasCan&&perms.AllowStorage&&FindChestWithWateringCan()!=null) {
                 list.Add(new("withdraw_can",map));
@@ -1250,7 +1240,7 @@ internal sealed partial class FarmhandCompanion {
                 var ripeTiles=soil.Where(row=>!TileUnreachable(map,row.Tile)&&Ripe(row.Soil,hasScythe)).Select(r=>(r.Tile.X,r.Tile.Y)).ToList();
                 if(ripeTiles.Count>0) {
                     var batch=CoopCluster.SelectBatch((farmer.TilePoint.X,farmer.TilePoint.Y),ripeTiles,10).Select(p=>new Point(p.X,p.Y)).ToArray();
-                    if(batch.Length>0){canHarvest=true;list.Add(new("harvest",map,batch[0],Batch:batch));}
+                    if(batch.Length>0){list.Add(new("harvest",map,batch[0],Batch:batch));}
                 }
             }
 
@@ -1260,7 +1250,7 @@ internal sealed partial class FarmhandCompanion {
                 bool hasAxe=HasOwnedTool<Axe>(),hasPickaxe=HasPickaxe();
                 if(deadTiles.Count>0&&hasScythe) {
                     var batch=CoopCluster.SelectBatch((farmer.TilePoint.X,farmer.TilePoint.Y),deadTiles,10).Select(p=>new Point(p.X,p.Y)).ToArray();
-                    if(batch.Length>0){canClear=true;list.Add(new("clear_dead",map,batch[0],scytheSlot,Batch:batch));}
+                    if(batch.Length>0){list.Add(new("clear_dead",map,batch[0],scytheSlot,Batch:batch));}
                 } else if(map is "Farm" or "IslandWest") {
                     bool ClearanceCandidate(Point tile)=>!TileUnreachable(map,tile)&&!TileClaimedOrCrowded(map,tile)&&
                         CoopZonePolicy.AllowedInZones(hostWorkZones,map,tile.X,tile.Y);
@@ -1269,19 +1259,19 @@ internal sealed partial class FarmhandCompanion {
                     var stones=farmer.Stamina>25&&hasPickaxe?location.objects.Pairs.Where(p=>p.Value.BaseName=="Stone"&&ClearanceCandidate(p.Key.ToPoint())).Select(p=>((int)p.Key.X,(int)p.Key.Y)).ToList():new();
                     if(hasScythe&&weeds.Count>0) {
                         var batch=CoopCluster.SelectBatch((farmer.TilePoint.X,farmer.TilePoint.Y),weeds,8).Select(p=>new Point(p.X,p.Y)).ToArray();
-                        if(batch.Length>0){canClear=true;list.Add(new("clear_light",map,batch[0],scytheSlot,Batch:batch));}
+                        if(batch.Length>0){list.Add(new("clear_light",map,batch[0],scytheSlot,Batch:batch));}
                     } else if(twigs.Count>0) {
                         var batch=CoopCluster.SelectBatch((farmer.TilePoint.X,farmer.TilePoint.Y),twigs,8).Select(p=>new Point(p.X,p.Y)).ToArray();
-                        if(batch.Length>0){canClear=true;list.Add(new("clear_twig",map,batch[0],axeSlot,Batch:batch));}
+                        if(batch.Length>0){list.Add(new("clear_twig",map,batch[0],axeSlot,Batch:batch));}
                     } else if(stones.Count>0) {
                         var batch=CoopCluster.SelectBatch((farmer.TilePoint.X,farmer.TilePoint.Y),stones,8).Select(p=>new Point(p.X,p.Y)).ToArray();
-                        if(batch.Length>0){canClear=true;list.Add(new("clear_stone",map,batch[0],pickSlot,Batch:batch));}
+                        if(batch.Length>0){list.Add(new("clear_stone",map,batch[0],pickSlot,Batch:batch));}
                     } else if(hasAxe&&farmer.Stamina>45) {
                         var trees=location.terrainFeatures.Pairs.Where(p=>ClearableWildTree(location,p.Key,p.Value)&&
                             ClearanceCandidate(p.Key.ToPoint()))
                             .Select(p=>((int)p.Key.X,(int)p.Key.Y)).ToArray();
                         var batch=CoopCluster.SelectBatch((farmer.TilePoint.X,farmer.TilePoint.Y),trees,4).Select(p=>new Point(p.X,p.Y)).ToArray();
-                        if(batch.Length>0){canClear=true;list.Add(new("clear_tree",map,batch[0],axeSlot,Batch:batch));}
+                        if(batch.Length>0){list.Add(new("clear_tree",map,batch[0],axeSlot,Batch:batch));}
                     }
                 }
             }
@@ -1295,7 +1285,7 @@ internal sealed partial class FarmhandCompanion {
                     var needFert=emptyTilled.Where(p=>((HoeDirt)p.Value).CanApplyFertilizer(fertId)&&ItemRegistry.QualifyItemId(((HoeDirt)p.Value).fertilizer.Value)!=fertId).Select(p=>((int)p.Key.X,(int)p.Key.Y)).ToList();
                     if(needFert.Count>0) {
                         var batch=CoopCluster.SelectBatch((farmer.TilePoint.X,farmer.TilePoint.Y),needFert,Math.Min(farmer.Items[fertSlot].Stack,8)).Select(p=>new Point(p.X,p.Y)).ToArray();
-                        if(batch.Length>0){canPlant=true;list.Add(new("fertilize",map,batch[0],fertSlot,Batch:batch));}
+                        if(batch.Length>0){list.Add(new("fertilize",map,batch[0],fertSlot,Batch:batch));}
                     }
                 }
                 if(seedSlot>=0) {
@@ -1303,12 +1293,12 @@ internal sealed partial class FarmhandCompanion {
                     if(emptyPts.Count>0) {
                         int maxSeeds=Math.Min(farmer.Items[seedSlot].Stack,8);
                         var batch=CoopCluster.SelectBatch((farmer.TilePoint.X,farmer.TilePoint.Y),emptyPts,maxSeeds).Select(p=>new Point(p.X,p.Y)).ToArray();
-                        if(batch.Length>0){canPlant=true;list.Add(new("plant",map,batch[0],seedSlot,Batch:batch));}
+                        if(batch.Length>0){list.Add(new("plant",map,batch[0],seedSlot,Batch:batch));}
                     } else if(map is "Farm" or "IslandWest"&&farmer.Stamina>35) {
                         int hoeSlot=ToolSlot(ToolKind.Hoe);
                         if(HasOwnedTool<Hoe>()) {
                             var tillable=FindTillableFarmTiles(location,soil.Select(s=>s.Tile).ToArray(),Math.Min(farmer.Items[seedSlot].Stack,6));
-                            if(tillable.Length>0){canPlant=true;list.Add(new("till",map,tillable[0],hoeSlot,Batch:tillable));}
+                            if(tillable.Length>0){list.Add(new("till",map,tillable[0],hoeSlot,Batch:tillable));}
                         }
                     }
                 }
@@ -1331,13 +1321,13 @@ internal sealed partial class FarmhandCompanion {
         if(inValley&&perms.AllowAnimalCare&&Game1.timeOfDay<1840) {
             var animals=Game1.getFarm().getAllFarmAnimals();
             if(animals.Any(a=>a.currentLocation!=null&&!a.wasPet.Value)) {
-                canAnimal=true;list.Add(new("animal_care",map,Mode:"pet"));
+                list.Add(new("animal_care",map,Mode:"pet"));
             } else if(room) {
                 var ready=animals.Where(a=>a.currentLocation!=null&&!string.IsNullOrEmpty(a.currentProduce.Value)&&!a.isBaby()).ToArray();
                 if(farmer.Items.FirstOrDefault(i=>i is MilkPail) is MilkPail pail&&ready.Any(a=>a.CanGetProduceWithTool(pail))) {
-                    canAnimal=true;list.Add(new("animal_care",map,Mode:"milk"));
+                    list.Add(new("animal_care",map,Mode:"milk"));
                 } else if(farmer.Items.FirstOrDefault(i=>i is Shears) is Shears shears&&ready.Any(a=>a.CanGetProduceWithTool(shears))) {
-                    canAnimal=true;list.Add(new("animal_care",map,Mode:"shear"));
+                    list.Add(new("animal_care",map,Mode:"shear"));
                 }
             }
         }
@@ -1345,10 +1335,10 @@ internal sealed partial class FarmhandCompanion {
         // Machine collection & loading on Farm.
         bool HasReadyMachine(GameLocation farm)=>perms.AllowMachineCollect&&room&&farm.objects.Pairs.Any(p=>p.Value.GetMachineData()!=null&&p.Value.readyForHarvest.Value&&p.Value.heldObject.Value!=null&&!TileClaimedOrCrowded("Farm",p.Key.ToPoint()));
         if(map=="Farm"&&HasReadyMachine(location)) {
-            canMachCollect=true;list.Add(new("machine_collect",map,Mode:"collect"));
+            list.Add(new("machine_collect",map,Mode:"collect"));
         }
         if(map=="Farm"&&perms.AllowMachineLoad&&FindLoadableMachine(location) is {} loadSpec) {
-            canMachLoad=true;list.Add(new("machine_load",map,Mode:"load",Destination:loadSpec.MachineId,Item:loadSpec.ItemId,Count:6));
+            list.Add(new("machine_load",map,Mode:"load",Destination:loadSpec.MachineId,Item:loadSpec.ItemId,Count:6));
         }
         bool farmNeedsWork=false,heavyFarmWork=false;
         if(inValley&&map!="Farm") {
@@ -1375,7 +1365,7 @@ internal sealed partial class FarmhandCompanion {
         if(CanFishNow(map)) {
             string bias=FarmhandPrompt.EffectiveBiasKey(config.CoopPersona,config.CoopPersonaBias);
             string fishMap=map is "Beach" or "Mountain" or "Forest" or "Town"||IsDesertMap(map)||IsIslandMap(map)?map:(bias=="fish"?"Mountain":"Forest");
-            canFish=true;list.Add(new("fish",map,Destination:fishMap,Count:4));
+            list.Add(new("fish",map,Destination:fishMap,Count:4));
         }
 
         // Mining option (conservative thresholds).
@@ -1412,7 +1402,7 @@ internal sealed partial class FarmhandCompanion {
             }
         }
 
-        // M4.3: Budget-capped spending context for model tool exposure.
+        // M4.3: Budget-capped spending availability for the current turn.
         int remainingGold=Math.Max(0,perms.DailyGoldLimit-dayGoldSpent);
         bool canSpend=perms.AllowSpending&&remainingGold>0&&farmer.Money>0&&Game1.timeOfDay is >=900 and <1630&&room;
 
@@ -1470,7 +1460,7 @@ internal sealed partial class FarmhandCompanion {
             }
         }
         list=list.OrderByDescending(j=>PriorityScore(j,priority,room)).ToList();
-        return (list,new(canWater,canHarvest,canForage,canRefill,canClear,canPlant,canDeposit,canShip,canAnimal,canMachCollect,canMachLoad,canFish,canMine,canEat,exploreMaps.ToArray(),canFestival,canSpend,remainingGold,canBundle,canOrderDonate,canVolcano,CanUpgradeGear:gear!=null));
+        return (list,new(exploreMaps.ToArray(),canFestival,canSpend,remainingGold,canVolcano));
     }
 
     private bool GearShopWindow()=>perms.AllowSpending&&Game1.timeOfDay is >=900 and <1600&&!GameLocation.AreStoresClosedForFestival();
@@ -1728,7 +1718,7 @@ internal sealed partial class FarmhandCompanion {
                     monitor.Log($"{Game1.player.Name} 模型决策：coop.wait ({sec}s)",LogLevel.Info);
                     waitUntil=DateTime.UtcNow.AddSeconds(sec);return null;
                 }
-                if(ResolveModelCall(call,options,map) is {} resolved&&Available(resolved)) {
+                if(ResolveModelCall(call,options,map,toolCtx) is {} resolved&&Available(resolved)) {
                     monitor.Log($"{Game1.player.Name} 模型决策：{call.Name} → {resolved.Kind} {resolved.Destination}".TrimEnd(),LogLevel.Info);
                     return resolved;
                 }
@@ -1744,9 +1734,8 @@ internal sealed partial class FarmhandCompanion {
             if(quota.Limit!=int.MaxValue&&quota.Limit-quota.Requests<=Math.Min(2,quota.Limit))return fallback;
         }
         nextModel=DateTime.UtcNow.AddSeconds(8);
-        var tools=activity==null?CoopToolCatalog.BuildTools(perms,toolCtx with{CanFish=fishingLocations.Length>0||eligibleLegendary.Length>0},
-            fishingLocations,eligibleLegendary):new object[]{
-            new{type="function",function=new{name="play_along",description="你和真人一起玩。看房主手中的工具、动作、周围可做的事和聊天，自己选一个合适的参与方式；hang_out 是陪着走或在旁边玩，不必逐项问房主。",parameters=new{type="object",properties=new{action=new{type="string",@enum=options.Select(j=>j.Kind).Distinct().ToArray()}},required=new[]{"action"}}}},
+        var tools=activity==null?CoopToolCatalog.BuildTools(perms):new object[]{
+            new{type="function",function=new{name="play_along",description="你和真人一起玩。看房主手中的工具、动作、周围可做的事和聊天，自己选一个合适的参与方式；hang_out 是陪着走或在旁边玩，不必逐项问房主。",parameters=new{type="object",properties=new{action=new{type="string"}},required=new[]{"action"}}}},
             new{type="function",function=new{name="coop.say",description="可选：顺手和房主聊一句简短自然的话（<=60字），不说话时无需调用。",parameters=new{type="object",properties=new{text=new{type="string"}},required=new[]{"text"}}}}
         };
         string? hostMap=host.currentLocation?.NameOrUniqueName;
@@ -1768,7 +1757,10 @@ internal sealed partial class FarmhandCompanion {
             gold=Game1.player.Money,fishing_level=Game1.player.FishingLevel,mining_level=Game1.player.MiningLevel,
             available_gear_upgrade=gear==null?null:new{kind=gear.Target is GearToolPreparation?"tool":gear.Mode,
                 shop=gear.Destination,item=gear.Item,cost=gear.Param,target_slots=gear.Mode=="backpack"?24:(int?)null},
+            explore_maps=toolCtx.ExploreMaps.Where(dest=>CoopToolCatalog.CanExplore(perms,dest)).ToArray(),
+            fishing_locations=fishingLocations,
             eligible_legendary_fish=eligibleLegendary,
+            can_procure=toolCtx.CanSpend,remaining_gold_budget=toolCtx.RemainingGoldBudget,
             mine_lowest_level=MineShaft.lowestLevelReached,has_fishing_rod=HasFishingRod(),has_weapon=HasWeapon(),
             stamina=(int)Game1.player.Stamina,max_stamina=(int)Game1.player.MaxStamina,
             health=Game1.player.health,free_slots=FreeSlots(),
@@ -1787,14 +1779,14 @@ internal sealed partial class FarmhandCompanion {
         return null;
     }
 
-    private Job? ResolveModelCall(FarmhandPlanner.ToolCall call,List<Job> options,string currentMap) {
+    private Job? ResolveModelCall(FarmhandPlanner.ToolCall call,List<Job> options,string currentMap,CoopToolContext toolCtx) {
         string Str(string k)=>call.Args.ValueKind==JsonValueKind.Object&&call.Args.TryGetProperty(k,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString()??"":"";
         int Int(string k,int d)=>call.Args.ValueKind==JsonValueKind.Object&&call.Args.TryGetProperty(k,out var v)&&v.ValueKind==JsonValueKind.Number&&v.TryGetInt32(out int n)?n:d;
         return call.Name switch {
             "coop.farm_work"=>ResolveFarmWork(Str("skill"),Str("map"),Int("batch_size",10),options,currentMap),
             "coop.refill_can"=>options.FirstOrDefault(o=>o.Kind is "refill" or "refill_walk"),
             "coop.explore" when Str("destination")=="Farm"=>options.FirstOrDefault(o=>o is {Kind:"travel",Destination:"Farm",Mode:"farm_work"}),
-            "coop.explore"=>Str("destination") is {Length:>0} dest&&BaseOutdoorMaps.Contains(dest)&&!IsDesertMap(currentMap)&&!IsIslandMap(currentMap)&&!IsVolcanoMap(currentMap)&&currentMap!="SkullCave"&&LocationAllowed(dest)?new Job("explore",currentMap,Destination:dest):options.FirstOrDefault(o=>o.Kind=="explore"),
+            "coop.explore" when toolCtx.ExploreMaps.Contains(Str("destination"))=>new Job("explore",currentMap,Destination:Str("destination")),
             "coop.deposit_items"=>options.FirstOrDefault(o=>o.Kind=="deposit"),
             "coop.bundle_donate"=>options.FirstOrDefault(o=>o.Kind=="bundle_donate"),
             "coop.order_donate"=>options.FirstOrDefault(o=>o.Kind=="order_donate"),
@@ -1804,13 +1796,19 @@ internal sealed partial class FarmhandCompanion {
             "coop.mine" when IsDesertMap(currentMap)||currentMap=="SkullCave"=>options.FirstOrDefault(o=>o.Kind=="mine"&&o.Mode=="skull"),
             "coop.mine" when IsIslandMap(currentMap)||IsVolcanoMap(currentMap)=>null,
             "coop.mine" when options.FirstOrDefault(o=>o.Kind=="mine") is {} mine=>mine with{Param=Math.Clamp(Int("target_level",mine.Param),1,120)},
-            "coop.volcano"=>options.FirstOrDefault(o=>o.Kind=="volcano")??options.FirstOrDefault(o=>o.Kind=="transport"&&o.Mode=="island"),
-            "coop.festival"=>ResolveFestivalCall(Str("mode"),options,currentMap),
+            "coop.volcano" when toolCtx.CanVolcano=>options.FirstOrDefault(o=>o.Kind=="volcano")??options.FirstOrDefault(o=>o.Kind=="transport"&&o.Mode=="island"),
+            "coop.festival" when toolCtx.CanFestival=>ResolveFestivalCall(Str("mode"),options,currentMap),
             "coop.upgrade_gear"=>options.FirstOrDefault(o=>o.Kind=="upgrade_gear"),
-            "coop.procure"=>new Job("procure",currentMap,Destination:Str("shop"),Mode:Str("shop"),Count:Math.Clamp(Int("count",1),1,20),Param:Math.Clamp(Int("max_unit_price",100),1,2000),Item:Str("item")),
+            "coop.procure" when toolCtx.CanSpend&&toolCtx.RemainingGoldBudget>0=>ProcurementJob(currentMap,call.Args),
             "coop.eat"=>options.FirstOrDefault(o=>o.Kind=="eat"),
             _=>null
         };
+    }
+
+    private static Job ProcurementJob(string map,JsonElement args) {
+        string shop=AgentToolRegistry.Text(args,"shop");
+        return new("procure",map,Destination:shop,Mode:shop,Count:AgentToolRegistry.Number(args,"count"),
+            Param:AgentToolRegistry.Number(args,"max_unit_price"),Item:AgentToolRegistry.Text(args,"item"));
     }
 
     private Job? ResolveFestivalCall(string mode,List<Job> options,string currentMap) {

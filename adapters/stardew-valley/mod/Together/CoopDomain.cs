@@ -533,7 +533,7 @@ public static class CoopSpendPolicy {
     }
 }
 
-public sealed record CoopToolContext(bool CanWater,bool CanHarvest,bool CanForage,bool CanRefill,bool CanClearLight,bool CanPlant,bool CanDeposit,bool CanShip,bool CanAnimalCare,bool CanMachineCollect,bool CanMachineLoad,bool CanFish,bool CanMine,bool CanEat,string[] ExploreMaps,bool CanFestival=false,bool CanSpend=false,int RemainingGoldBudget=0,bool CanBundle=false,bool CanOrderDonate=false,bool CanVolcano=false,bool CanUpgradeGear=false);
+public sealed record CoopToolContext(string[] ExploreMaps,bool CanFestival=false,bool CanSpend=false,int RemainingGoldBudget=0,bool CanVolcano=false);
 
 internal static class CoopBackpackPolicy {
     internal static bool RoomForProduce(int maxItems,int freeSlots)=>freeSlots>=(maxItems<=12?2:3);
@@ -574,11 +574,7 @@ public static class CoopToolCatalog {
         return tasks.ToArray();
     }
 
-    internal static object HostHelpTool(string[] tasks)=>Fn("host.ask_help","喊在线伙伴回农场一起浇水或收获。",Obj(new{
-        task=new{type="string",@enum=tasks}
-    },"task"));
-
-    private static bool CanExplore(CoopPermissions perms,string destination)=>perms.AllowForage||
+    internal static bool CanExplore(CoopPermissions perms,string destination)=>perms.AllowForage||
         destination=="Farm"&&(perms.AllowWater||perms.AllowHarvest);
 
     public sealed record ValidationResult(bool Ok,string Error="");
@@ -593,15 +589,11 @@ public static class CoopToolCatalog {
         _=>(location,"")
     };
 
-    internal static object FishingProperties(string[] locations,CoopLegendaryFish[] eligible,int minCasts,int maxCasts) {
-        var properties=new Dictionary<string,object>{
-            ["location"]=new{type="string",@enum=locations.Concat(eligible.Select(f=>f.Location)).Distinct().ToArray()},
-            ["casts"]=new{type="integer",minimum=minCasts,maximum=maxCasts,@default=4}
-        };
-        if(eligible.Length>0)properties["target_fish"]=new{type="string",@enum=eligible.Select(f=>f.Id).ToArray(),
-            description="可选：用 eligible_legendary_fish 的鱼种 ID 和对应地点。"};
-        return properties;
-    }
+    internal static object FishingProperties(int minCasts,int maxCasts)=>new{
+        location=new{type="string"},
+        casts=new{type="integer",minimum=minCasts,maximum=maxCasts,@default=4},
+        target_fish=new{type="string",description="可选：用 eligible_legendary_fish 的鱼种 ID 和对应地点。"}
+    };
 
     internal static (string Map,string Area,string Item,int Casts)? ResolveFishingCall(JsonElement args,string[] locations,
         CoopLegendaryFish[] eligible,int minCasts,int maxCasts) {
@@ -610,21 +602,22 @@ public static class CoopToolCatalog {
         int casts=4;
         if(args.TryGetProperty("casts",out var count)&&(count.ValueKind!=JsonValueKind.Number||!count.TryGetInt32(out casts)||casts<minCasts||casts>maxCasts))return null;
         var (map,area)=FishingSpot(location);
-        if(!args.TryGetProperty("target_fish",out var item))
+        if(!args.TryGetProperty("target_fish",out var item)||item.ValueKind==JsonValueKind.Null||
+            item.ValueKind==JsonValueKind.String&&string.IsNullOrWhiteSpace(item.GetString()))
             return locations.Contains(location)?(map,area,"",casts):null;
         if(item.ValueKind!=JsonValueKind.String)return null;
         string id=item.GetString()!;
         return eligible.Any(f=>f.Id==id&&f.Location==map&&(location==map||locations.Contains(location)))?(map,"",id,casts):null;
     }
 
-    public static object[] BuildTools(CoopPermissions perms,CoopToolContext ctx,string[]? fishingLocations=null,CoopLegendaryFish[]? eligibleLegendary=null) {
+    public static object[] BuildTools(CoopPermissions perms) {
         var tools=new List<object>();
         var farmSkills=new List<string>();
-        if(perms.AllowWater&&ctx.CanWater)farmSkills.Add("water");
-        if(perms.AllowHarvest&&ctx.CanHarvest)farmSkills.Add("harvest");
-        if(perms.AllowForage&&ctx.CanForage)farmSkills.Add("forage");
-        if(perms.AllowLightClearance&&ctx.CanClearLight)farmSkills.Add("clear_light");
-        if(perms.AllowPlanting&&ctx.CanPlant)farmSkills.Add("plant");
+        if(perms.AllowWater)farmSkills.Add("water");
+        if(perms.AllowHarvest)farmSkills.Add("harvest");
+        if(perms.AllowForage)farmSkills.Add("forage");
+        if(perms.AllowLightClearance)farmSkills.Add("clear_light");
+        if(perms.AllowPlanting)farmSkills.Add("plant");
         if(farmSkills.Count>0) {
             var maps=new List<string>{"Farm","Forest","Backwoods","BusStop","Beach","Mountain","Town","Desert","IslandSouth","IslandWest"};
             if(perms.AllowGreenhouse)maps.Add("Greenhouse");
@@ -634,48 +627,47 @@ public static class CoopToolCatalog {
                 batch_size=new{type="integer",minimum=1,maximum=12}
             },"skill")));
         }
-        if(perms.AllowWater&&ctx.CanRefill)tools.Add(Fn("coop.refill_can","前往最近可达水源给水壶补水",Obj(new{})));
-        var exploreMaps=ctx.ExploreMaps.Where(map=>CanExplore(perms,map)).ToArray();
-        if(exploreMaps.Length>0)tools.Add(Fn("coop.explore","前往另一张已开放室外地图寻找采集物或换区工作",Obj(new{
-            destination=new{type="string",@enum=exploreMaps}
+        if(perms.AllowWater)tools.Add(Fn("coop.refill_can","前往最近可达水源给水壶补水",Obj(new{})));
+        if(CanExplore(perms,"Farm"))tools.Add(Fn("coop.explore","前往另一张已开放室外地图寻找采集物或换区工作",Obj(new{
+            destination=new{type="string"}
         },"destination")));
-        if(perms.AllowStorage&&ctx.CanDeposit)tools.Add(Fn("coop.deposit_items","将非保留的产出/渔获/采集物存入已授权共享箱（使用原生箱锁，不抢占房主）",Obj(new{
+        if(perms.AllowStorage)tools.Add(Fn("coop.deposit_items","将非保留的产出/渔获/采集物存入已授权共享箱（使用原生箱锁，不抢占房主）",Obj(new{
             reason=new{type="string",maxLength=60}
         })));
-        if(perms.AllowStorage&&ctx.CanBundle)tools.Add(Fn("coop.bundle_donate","去社区中心提交背包里数量和品质已达标的收集包材料，并领取可用奖励，不花金币",Obj(new{})));
-        if(perms.AllowStorage&&ctx.CanOrderDonate)tools.Add(Fn("coop.order_donate","把背包里符合要求的材料送到进行中特别订单的投递箱",Obj(new{})));
-        if(perms.AllowShipping&&ctx.CanShip)tools.Add(Fn("coop.ship_items","将非保留普通农副产品放入农场出货箱（遵守钱包模式与保护清单）",Obj(new{
+        if(perms.AllowStorage)tools.Add(Fn("coop.bundle_donate","去社区中心提交背包里数量和品质已达标的收集包材料，并领取可用奖励，不花金币",Obj(new{})));
+        if(perms.AllowStorage)tools.Add(Fn("coop.order_donate","把背包里符合要求的材料送到进行中特别订单的投递箱",Obj(new{})));
+        if(perms.AllowShipping)tools.Add(Fn("coop.ship_items","将非保留普通农副产品放入农场出货箱（遵守钱包模式与保护清单）",Obj(new{
             reason=new{type="string",maxLength=60}
         })));
-        if(perms.AllowAnimalCare&&ctx.CanAnimalCare)tools.Add(Fn("coop.animal_care","照料农场动物（抚摸/添干草/挤奶/剪毛/收产物）",Obj(new{
+        if(perms.AllowAnimalCare)tools.Add(Fn("coop.animal_care","照料农场动物（抚摸/添干草/挤奶/剪毛/收产物）",Obj(new{
             mode=new{type="string",@enum=new[]{"pet","feed","milk","shear","collect"}}
         },"mode")));
-        if((perms.AllowMachineCollect&&ctx.CanMachineCollect)||(perms.AllowMachineLoad&&ctx.CanMachineLoad)) {
+        if(perms.AllowMachineCollect||perms.AllowMachineLoad) {
             var modes=new List<string>();
-            if(perms.AllowMachineCollect&&ctx.CanMachineCollect)modes.Add("collect");
-            if(perms.AllowMachineLoad&&ctx.CanMachineLoad)modes.Add("load");
+            if(perms.AllowMachineCollect)modes.Add("collect");
+            if(perms.AllowMachineLoad)modes.Add("load");
             tools.Add(Fn("coop.machine_tend","收取或投料当前农场已就绪加工机器",Obj(new{
                 mode=new{type="string",@enum=modes.ToArray()}
             },"mode")));
         }
-        if(perms.AllowFishing&&ctx.CanFish)tools.Add(Fn("coop.fish","前往合法水域钓鱼（联机时间不暂停，临近宵禁自动收杆）",
-            Obj(FishingProperties(fishingLocations??FishingLocations,eligibleLegendary??Array.Empty<CoopLegendaryFish>(),1,fishingLocations==null?10:8),"location")));
-        if(perms.AllowMining&&ctx.CanMine)tools.Add(Fn("coop.mine","在普通矿洞或骷髅洞穴采矿与战斗（目标楼层仅用于普通矿洞，低血或20:30自动撤退）",Obj(new{
+        if(perms.AllowFishing)tools.Add(Fn("coop.fish","前往合法水域钓鱼（联机时间不暂停，临近宵禁自动收杆）",
+            Obj(FishingProperties(1,8),"location")));
+        if(perms.AllowMining)tools.Add(Fn("coop.mine","在普通矿洞或骷髅洞穴采矿与战斗（目标楼层仅用于普通矿洞，低血或20:30自动撤退）",Obj(new{
             target_level=new{type="integer",minimum=1,maximum=120},
             min_health=new{type="integer",minimum=30,maximum=200}
         })));
-        if(perms.AllowMining&&ctx.CanVolcano)tools.Add(Fn("coop.volcano","探索姜岛火山地牢，遇到危险或到20:30时撤退",Obj(new{})));
-        if(perms.AllowFestival&&ctx.CanFestival)tools.Add(Fn("coop.festival","参与已开放的联机传统节日或被动节日（免费活动，遵循原生全员就绪同步）",Obj(new{
+        if(perms.AllowMining)tools.Add(Fn("coop.volcano","探索姜岛火山地牢，遇到危险或到20:30时撤退",Obj(new{})));
+        if(perms.AllowFestival)tools.Add(Fn("coop.festival","参与已开放的联机传统节日或被动节日（免费活动，遵循原生全员就绪同步）",Obj(new{
             mode=new{type="string",@enum=new[]{"traditional","night_market","trout","squid","desert","desert_willy"}}
         },"mode")));
-        if(perms.AllowSpending&&ctx.CanUpgradeGear)tools.Add(Fn("coop.upgrade_gear","优先领取已升级工具。资金充裕且 available_gear_upgrade 可用时，尽早用 coop.upgrade_gear 升级背包、鱼竿或工具以提高干活效率。",Obj(new{})));
-        if(perms.AllowSpending&&ctx.CanSpend&&ctx.RemainingGoldBudget>0)tools.Add(Fn("coop.procure",$"在已授权日预算内前往原生商店采购指定物品（剩余日预算 {ctx.RemainingGoldBudget} 金）",Obj(new{
+        if(perms.AllowSpending)tools.Add(Fn("coop.upgrade_gear","优先领取已升级工具。资金充裕且 available_gear_upgrade 可用时，尽早用 coop.upgrade_gear 升级背包、鱼竿或工具以提高干活效率。",Obj(new{})));
+        if(perms.AllowSpending&&perms.DailyGoldLimit>0)tools.Add(Fn("coop.procure","在已授权日预算内前往原生商店采购指定物品",Obj(new{
             shop=new{type="string",@enum=new[]{"SeedShop","FishShop","Blacksmith","AnimalShop","Saloon"}},
             item=new{type="string",maxLength=48},
             count=new{type="integer",minimum=1,maximum=20},
             max_unit_price=new{type="integer",minimum=1,maximum=2000}
         },"shop","item","count","max_unit_price")));
-        if(perms.AllowAutoEat&&ctx.CanEat)tools.Add(Fn("coop.eat","可选：从背包吃一份安全的食物，想歇口气时再吃",Obj(new{})));
+        if(perms.AllowAutoEat)tools.Add(Fn("coop.eat","可选：从背包吃一份安全的食物，想歇口气时再吃",Obj(new{})));
         tools.Add(Fn("coop.wait","暂时观察等待，不执行移动或劳动",Obj(new{
             seconds=new{type="integer",minimum=5,maximum=60},
             reason=new{type="string",maxLength=80}
