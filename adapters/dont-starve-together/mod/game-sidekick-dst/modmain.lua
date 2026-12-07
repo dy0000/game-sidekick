@@ -582,11 +582,13 @@ function SidekickManager:ApplyOrder(order, target)
             p:SayLine(reply, "local")
             return accepted ~= false, reply, p.sidekick_id, p.sidekick_name
         end
-        local plan = order.mode == "plan"
-        if plan and not Outings.CanAutoPlan(p) then
+        local banter = order.mode == "banter"
+        local autonomous = order.mode == "plan" or banter
+        if (banter and p.sidekick_paused) or (order.mode == "plan" and not Outings.CanAutoPlan(p)) then
             return false, "当前分工不适用自动计划", p.sidekick_id, p.sidekick_name
         end
         local d = tostring(order.directive or "")
+        if banter and d ~= "" and (p.sidekick_directive or not Outings.CanAutoPlan(p)) then d = "" end
         local build = d:match("^build:([%w_]+)$")
         local give, count = d:match("^give:([%w_]+):(%d+)$")
         local item, quantity = d:match("^order:([%w_]+):(%d+)$")
@@ -595,16 +597,16 @@ function SidekickManager:ApplyOrder(order, target)
         local reply, accepted
         if build and BUILD_LABELS[build] then
             reply, accepted = ChooseBuild(p, build)
-        elseif landmark or outing == "propose" or (outing and not plan) then
+        elseif landmark or outing == "propose" or (outing and not autonomous) then
             reply, accepted = ApplyOutingCommand(p, landmark and "propose" or outing, landmark)
             if not reply then
                 return false, "当前没有待处理的探路提议。", p.sidekick_id, p.sidekick_name
             end
-        elseif not plan and give and (give == "all" or Supplies.IsNamed(give)) then
+        elseif not autonomous and give and (give == "all" or Supplies.IsNamed(give)) then
             local n = tonumber(count)
             reply, accepted = ApplySupplyOrWork(p, "give", give ~= "all" and give or nil,
                 n > 0 and math.min(n, 99) or nil, order.caller_userid)
-        elseif not plan and item then
+        elseif not autonomous and item then
             for _, product in ipairs(PRODUCTS) do
                 if product[2] == item then
                     if p.sidekick_perms[product[3]] == false then
@@ -616,17 +618,17 @@ function SidekickManager:ApplyOrder(order, target)
                 end
             end
             if not reply then return false, "未知物资：" .. item, p.sidekick_id, p.sidekick_name end
-        elseif d == "fish" or d == "dig" or (d == "bag" and not plan) then
+        elseif d == "fish" or d == "dig" or (d == "bag" and not autonomous) then
             reply, accepted = ApplySupplyOrWork(p, d)
-        elseif not plan and d == "pause" then
+        elseif not autonomous and d == "pause" then
             PausePartner(p)
-        elseif not plan and d == "resume" then
+        elseif not autonomous and d == "resume" then
             reply, accepted = ResumePartner(p)
-        elseif not plan and d == "combat_off" then
+        elseif not autonomous and d == "combat_off" then
             p.sidekick_perms.combat = false
             p.components.combat:DropTarget()
-        elseif ACTIVITY_LABELS[d] and (d ~= "follow" or not plan) then
-            if not plan or (p.sidekick_directive or "free") ~= d then
+        elseif ACTIVITY_LABELS[d] and (d ~= "follow" or not autonomous) then
+            if not autonomous or (p.sidekick_directive or "free") ~= d then
                 local caller = d == "follow" and FindChatCaller(p, order.caller_userid)
                 if d == "follow" and order.caller_userid and not caller then
                     return false, "请求同行的玩家已离开。", p.sidekick_id, p.sidekick_name
@@ -638,7 +640,7 @@ function SidekickManager:ApplyOrder(order, target)
             return false, "未知行动指令：" .. d, p.sidekick_id, p.sidekick_name
         end
         if accepted ~= false and type(order.reply) == "string" and order.reply ~= "" then
-            p:SayLine(order.reply, order.used_model and "model" or "local")
+            p:SayLine(order.reply, order.used_model and "model" or "local", order.mode)
         elseif reply then
             p:SayLine(reply, "local")
         end
@@ -696,7 +698,9 @@ function SidekickManager:BuildSyncPayload(session_id, events, acks)
             name = p.sidekick_name,
             persona = p.sidekick_persona,
             running = not p.sidekick_paused,
+            turn = p.sidekick_turn or 0,
             phase = p.sidekick_paused and "paused" or "running",
+            shard_id = GLOBAL.TheShard:GetShardId(),
             location = (world and world:HasTag("cave")) and "洞穴" or "地表",
             tile = { math.floor(px + 0.5), math.floor(pz + 0.5) },
             vitals = {

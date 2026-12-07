@@ -420,5 +420,150 @@ class HubAndDstAdapterTest(unittest.TestCase):
                 self.assertNotIn("GLOBAL.", text, f"scripts/* must not reference GLOBAL. directly: {rel}")
 
 
+    def test_dst_peer_banter_single_exchange_cooldown_and_gates(self) -> None:
+        import time
+        from hub.push_bridge import PushAdapterBridge
+
+        cfg: dict[str, object] = {
+            "Persona": "xiaomai",
+            "CoopUseModel": False,
+            "CoopPeerBanter": True,
+            "CoopPeerBanterIntervalSeconds": 60.0,
+        }
+        bridge = PushAdapterBridge(
+            game_id="dont-starve-together",
+            version="0.5.1",
+            data_dir=Path(self.tmp.name) / "banter-data",
+            config_loader=lambda: (cfg, {}),
+            banter_interval_s=60.0,
+        )
+
+        peers = [
+            {
+                "actor_id": "dst_partner_1",
+                "name": "小麦",
+                "running": True,
+                "turn": 2,
+                "shard_id": "Master",
+                "location": "地表",
+                "activity": "autonomous",
+                "active_job": "自主求生",
+                "free_slots": 8,
+                "vitals": {"hp": 140, "energy": 130},
+                "permissions": ["gather", "chop", "mine", "store", "cook"],
+                "camp_structures": ["treasurechest", "cookpot"],
+            },
+            {
+                "actor_id": "dst_partner_2",
+                "name": "阿渔",
+                "running": True,
+                "turn": 1,
+                "shard_id": "Master",
+                "location": "地表",
+                "activity": "chop",
+                "active_job": "砍树",
+                "free_slots": 8,
+                "vitals": {"hp": 150, "energy": 140},
+                "permissions": ["gather", "chop", "mine", "store", "cook"],
+                "camp_structures": ["treasurechest", "cookpot"],
+            },
+        ]
+        base_payload = {
+            "session_id": "dst-banter-1",
+            "world_id": "world-banter",
+            "clock": {"day": 2, "season": "autumn", "phase": "day", "date": "第 2 天 · 秋 · 白天"},
+            "peers": peers,
+            "events": [],
+            "acks": [],
+        }
+
+        # Disabled gate: no banter when CoopPeerBanter=False
+        cfg["CoopPeerBanter"] = False
+        bridge.handle_game_sync(base_payload)
+        time.sleep(0.05)
+        self.assertEqual(bridge.observe()["game_data"]["peer_banter_count"], 0)
+
+        # Single running peer gate: no banter when fewer than 2 running peers
+        cfg["CoopPeerBanter"] = True
+        bridge.handle_game_sync({**base_payload, "peers": [peers[0]]})
+        time.sleep(0.05)
+        self.assertEqual(bridge.observe()["game_data"]["peer_banter_count"], 0)
+
+        # Two running peers trigger strictly 1 initiator + 1 responder exchange (offline, zero key)
+        bridge.handle_game_sync(base_payload)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and bridge.observe()["game_data"]["peer_banter_count"] < 1:
+            time.sleep(0.02)
+        self.assertEqual(bridge.observe()["game_data"]["peer_banter_count"], 1)
+
+        # Queue a player command before draining sync: player order must be delivered ahead of banter
+        bridge.chat({"peer_id": "dst_partner_1", "text": "过来", "mode": "chat"})
+        sync2 = bridge.handle_game_sync(base_payload)
+        ops = [(o["op"], o.get("mode"), o.get("peer_id"), o.get("turn")) for o in sync2["orders"]]
+        self.assertEqual(ops[0][0], "player_chat")
+        banter_orders = [o for o in sync2["orders"] if o.get("mode") == "banter"]
+        self.assertEqual(len(banter_orders), 2)
+        self.assertEqual([o["peer_id"] for o in banter_orders], ["dst_partner_1", "dst_partner_2"])
+        self.assertEqual([o["turn"] for o in banter_orders], [2, 1])
+        self.assertEqual(banter_orders[0]["directive"], "mine")
+
+        # Cooldown + anti-loop: subsequent syncs within 60s never trigger a 3rd turn
+        sync3 = bridge.handle_game_sync(base_payload)
+        time.sleep(0.05)
+        self.assertEqual(sync3["orders"], [])
+        self.assertEqual(bridge.observe()["game_data"]["peer_banter_count"], 1)
+        banter_events = [e for e in bridge.events()["events"] if e.get("data", {}).get("banter")]
+        self.assertEqual(len(banter_events), 2)
+        self.assertEqual(banter_events[0]["data"].get("to"), "阿渔")
+        self.assertEqual(banter_events[1]["data"].get("reply_to"), "小麦")
+
+    def test_dst_peer_banter_llm_and_player_budget_reserve(self) -> None:
+        cfg = {
+            "Persona": "xiaomai",
+            "Model": "test-model",
+            "CoopUseModel": True,
+            "CoopMaxModelCallsPerDay": 1,  # proactive cap is 4*limit//5 = 0, reserving budget for player chat
+        }
+        mem = SidekickMemoryStore(Path(self.tmp.name) / "banter-llm-mem.json")
+        calls: list[dict[str, object]] = []
+
+        class StubBrain(SidekickBrain):
+            def _call_llm(self, url, api_key, api_mode, model, system_prompt, user_text):
+                calls.append(json.loads(user_text))
+                return json.dumps({"reply": "你先砍树，我去挖石头。", "directive": "mine"}, ensure_ascii=False)
+
+        speaker = {
+            "actor_id": "p1", "name": "小麦", "activity": "autonomous", "active_job": "自主求生",
+            "free_slots": 8, "vitals": {"hp": 150, "energy": 150},
+            "permissions": ["gather", "mine"], "camp_structures": [],
+        }
+        partner = {
+            "actor_id": "p2", "name": "阿渔", "activity": "chop", "active_job": "砍树",
+            "free_slots": 8, "vitals": {"hp": 150, "energy": 140},
+            "permissions": ["gather", "chop"], "camp_structures": [],
+        }
+        clock = {"day": 1, "phase": "day"}
+
+        # With limit=1 (proactive cap=0), proactive banter falls back locally without calling LLM
+        brain_reserved = StubBrain(game_id="dont-starve-together", config_loader=lambda: (cfg, {"DEEPSEEK_API_KEY": "sk-test"}), memory=mem)
+        reply_r, dir_r, used_r = brain_reserved.respond_peer_banter(
+            speaker=speaker, partner=partner, clock=clock, memory=mem
+        )
+        self.assertFalse(used_r)
+        self.assertEqual(calls, [])
+        self.assertTrue(reply_r)
+        self.assertEqual(dir_r, "mine")
+
+        # With higher daily budget, LLM banter runs and validates directive against allowed set
+        cfg["CoopMaxModelCallsPerDay"] = 20
+        reply_m, dir_m, used_m = brain_reserved.respond_peer_banter(
+            speaker=speaker, partner=partner, clock=clock, memory=mem
+        )
+        self.assertTrue(used_m)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["mode"], "banter")
+        self.assertEqual(reply_m, "你先砍树，我去挖石头。")
+        self.assertEqual(dir_m, "mine")
+
 if __name__ == "__main__":
     unittest.main()

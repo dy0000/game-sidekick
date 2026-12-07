@@ -5,7 +5,7 @@ import { dirname } from 'node:path'
 
 export const PROTOCOL = 'coop-bridge/v1'
 export const GAME_ID = 'minecraft'
-export const VERSION = '0.1.0'
+export const VERSION = '0.2.0'
 const BASE = '/coop/v1'
 const MAX_BODY = 64 * 1024
 const readonlyEndpoints = ['/capabilities', '/observe', '/tools', '/receipts/{id}', '/events'].map(path => BASE + path)

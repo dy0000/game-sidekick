@@ -132,6 +132,21 @@ class WorkflowModelFixture(SceneModelFixture):
         raise ValueError("Unexpected workflow scene")
 
 
+class BanterModelFixture(SceneModelFixture):
+    def choose(self, message):
+        if message.get("mode") != "banter":
+            return "", "none"
+        speaker = message.get("speaker") or {}
+        partner = message.get("partner") or {}
+        if not speaker.get("name") or not partner.get("name"):
+            raise ValueError("Missing speaker/partner snapshot in banter request")
+        if not message.get("incoming_line"):
+            return "你在砍树，我去附近看看石头。", "mine"
+        if message.get("incoming_speaker") != partner.get("name"):
+            raise ValueError("Unexpected incoming_speaker in banter reply")
+        return "收到，我先把这边木头砍完。", "gather"
+
+
 class CavesRelayCheck:
     """Drive the running Master Hub just as a WebUI client would."""
 
@@ -263,15 +278,20 @@ try:
                 "CoopMaxModelCallsPerDay":min(4, int(cfg.get("CoopMaxModelCallsPerDay", 4))),
                 "ApiKeyFile":str(keyfile.resolve())}), encoding="utf-8")
             scenario = "local SIDEKICK_LIVE_MODEL = true\n" + scenario
-        elif cross_shard or (args.scenario and args.scenario.name in {"model-dialogue.lua", "v7-llm-driven-decisions.lua"}):
-            fixture = WorkflowModelFixture if args.scenario.name == "v7-llm-driven-decisions.lua" else SceneModelFixture
+        elif cross_shard or (args.scenario and args.scenario.name in {"model-dialogue.lua", "v7-llm-driven-decisions.lua", "v8-multi-ai-banter.lua"}):
+            fixture = (WorkflowModelFixture if args.scenario.name == "v7-llm-driven-decisions.lua"
+                       else BanterModelFixture if args.scenario.name == "v8-multi-ai-banter.lua"
+                       else SceneModelFixture)
             model_fixture = ThreadingHTTPServer(("127.0.0.1", 0), fixture)
             threading.Thread(target=model_fixture.serve_forever, daemon=True).start()
             (profile / ".env").write_text(f"DEEPSEEK_BASE_URL=http://127.0.0.1:{model_fixture.server_port}\n",
                                           encoding="utf-8")
         if not args.model_profile and not args.default_settings:
-            (profile / "config.json").write_text(json.dumps({"CoopAutoSummon": False, "CoopUseModel": model_fixture is not None}),
-                                                encoding="utf-8")
+            hub_cfg = {"CoopAutoSummon": False, "CoopUseModel": model_fixture is not None}
+            if args.scenario and args.scenario.name == "v8-multi-ai-banter.lua":
+                hub_cfg["CoopPeerBanter"] = True
+                hub_cfg["CoopPeerBanterIntervalSeconds"] = 2
+            (profile / "config.json").write_text(json.dumps(hub_cfg), encoding="utf-8")
         srv, state = create_server(port=0, together_dir=profile, game="dont-starve-together")
         port, token = srv.server_port, uuid.uuid4().hex
         connection = run / "connection.json"

@@ -1,4 +1,4 @@
-# Minecraft (Java Edition) adapter · v0.1.0
+# Minecraft (Java Edition) adapter · v0.2.0
 
 Game Sidekick joins a LAN world or a dedicated Java server as one to three Mineflayer players. No client or server mods are required. Use a server you control, with distinct bot names and room for the extra players. Bedrock Edition is not supported.
 
@@ -14,7 +14,7 @@ In Java Edition, open the world to LAN and use the port shown in chat, or use th
 node adapters/minecraft/src/cli.js --host 127.0.0.1 --port 25565 --bots XiaoMai,XiaoShi --owner YourPlayer
 ~~~
 
-The release also provides `start-minecraft-sidekick.bat` and `bash start-minecraft-sidekick.sh` with the same flags. The server version is auto-detected; use `--version` for a specific supported version if detection fails. The default `--auth offline` is for trusted worlds that accept offline logins. For servers that verify accounts, use `--auth microsoft` with a separate authorized Java account for each bot. Set `--owner` to restrict in-game commands to that username and give the bots a player to follow.
+The release also provides `start-minecraft-sidekick.bat` and `bash start-minecraft-sidekick.sh` with the same flags. The server version is auto-detected; use `--version` for a specific supported version if detection fails. The default `--auth offline` is for trusted worlds that accept offline logins. For servers that verify accounts, use `--auth microsoft` with a separate authorized Java account for each bot. Set `--owner` to restrict in-game commands to that username and give the bots a player to follow. Omit `--owner` (or pass `--autonomous`) to let 2–3 bots start directly in `free` autonomous co-play mode—splitting wood gathering, crafting basic tools, mining, and chest storage with a single rate-limited banter coordinator (`--banter-interval <sec>`, default `60`; `--no-banter` to disable) capped at one initiator + one responder per interval.
 
 Try `!ai status`, `!ai XiaoMai chop 3`, or `小石，合成 火把 8` in game chat. Use `!ai` or name addressing on vanilla servers; `/ai` works only if the server delivers it to the bots as chat. Unaddressed game commands go to the first connected bot. WebUI and MCP commands should name a bot when several are online.
 

@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { BotAgent } from './bot-agent.js'
 import { CoopBridgeServer, GAME_ID, PROTOCOL } from './bridge.js'
-import { buildToolCatalog, CHAT_NAMES, ClaimTable, MC_PERMISSION_SPECS, MemoryStore, parseChatCommand, parseOrder } from './domain.js'
+import { buildOfflineBanter, buildToolCatalog, CHAT_NAMES, ClaimTable, MC_PERMISSION_SPECS, MemoryStore, parseChatCommand, parseOrder } from './domain.js'
 import { LlmClient } from './llm.js'
 
 const HOME_DIR = join(homedir(), '.game-sidekick')
@@ -42,6 +42,13 @@ export function loadConfig(options = {}) {
       config.bots.some(name => name.toLowerCase() === config.owner.toLowerCase())) {
     throw new TypeError('Configure 1–3 distinct Java bot names, different from the owner')
   }
+  config.autonomous ??= config.bots.length >= 2 && !config.owner
+  config.banter ??= config.bots.length >= 2
+  config.banterIntervalMs ??= 45_000
+  if (typeof config.autonomous !== 'boolean' || typeof config.banter !== 'boolean' ||
+      !Number.isInteger(config.banterIntervalMs) || config.banterIntervalMs < 100 || config.banterIntervalMs > 2 ** 31 - 1) {
+    throw new TypeError('Invalid autonomous, banter, or banterIntervalMs (100–2147483647 ms)')
+  }
   if (!object(config.permissions) || Object.entries(config.permissions).some(([key, value]) =>
     !MC_PERMISSION_SPECS.some(spec => spec.key === key) || typeof value !== 'boolean')) throw new TypeError('Invalid permissions')
   if (typeof config.persona !== 'string' || (config.token !== undefined &&
@@ -61,6 +68,8 @@ export function loadConfig(options = {}) {
   return config
 }
 
+const availableForBanter = agent => agent.connected && !agent.paused && !['eat', 'flee'].includes(agent.job?.action)
+
 export class MinecraftSidekickRuntime {
   constructor({ botFactory = options => new BotAgent(options), ...config } = {}) {
     this.config = loadConfig(config)
@@ -71,6 +80,9 @@ export class MinecraftSidekickRuntime {
     this.llm = new LlmClient(this.config.llm)
     this.sessionId = randomUUID()
     this.revision = 0
+    this.banterInFlight = false
+    this.banterCount = 0
+    this.lastBanterAt = -Infinity
     this.bridge = new CoopBridgeServer(this, { ...this.config, port: this.config.bridgePort })
   }
 
@@ -85,7 +97,47 @@ export class MinecraftSidekickRuntime {
       await this.close()
       throw failed.reason
     }
+    if (this.config.banter) this.scheduleBanter()
     return this
+  }
+
+  scheduleBanter() {
+    if (this.closing) return
+    this.banterTimer = setTimeout(async () => {
+      try { await this.runBanter() } catch (error) {
+        this.bridge.emit('alert', null, `伙伴对话出错：${error.message}`)
+      } finally { this.scheduleBanter() }
+    }, this.config.banterIntervalMs)
+  }
+
+  async runBanter() {
+    if (!this.config.banter || this.closing || this.banterInFlight ||
+        performance.now() - this.lastBanterAt < this.config.banterIntervalMs) return
+    const peers = [...this.agents.values()].filter(availableForBanter)
+    if (peers.length < 2) return
+    const i = this.banterCount % peers.length
+    const initiator = peers[i], responder = peers[(i + 1) % peers.length]
+    const canContinue = () => !this.closing && availableForBanter(initiator) && availableForBanter(responder)
+    this.banterInFlight = true
+    try {
+      const speaker = initiator.getSnapshot(), partner = responder.getSnapshot()
+      const first = await this.llm.banter(speaker, partner, { persona: initiator.persona })
+      if (!canContinue()) return
+      initiator.speakBanter(first.reply, { source: first.source, meta: { to: responder.name },
+        suggestedAction: buildOfflineBanter(speaker, partner).suggestedAction })
+      const replySpeaker = responder.getSnapshot(), replyPartner = initiator.getSnapshot()
+      const second = await this.llm.banter(replySpeaker, replyPartner, {
+        persona: responder.persona, incomingLine: first.reply, incomingSpeaker: initiator.name,
+      })
+      if (canContinue()) {
+        responder.speakBanter(second.reply, { source: second.source, meta: { reply_to: initiator.name },
+          suggestedAction: buildOfflineBanter(replySpeaker, replyPartner, first.reply).suggestedAction })
+        this.banterCount++
+      }
+    } finally {
+      this.lastBanterAt = performance.now()
+      this.banterInFlight = false
+    }
   }
 
   async summon(name) {
@@ -100,6 +152,8 @@ export class MinecraftSidekickRuntime {
     const agent = this.botFactory({ name, config: this.config, claims: this.claims, memory: this.memory, llm: this.llm,
       emit: (kind, text, data) => this.bridge.emit(kind, agent, text, data),
       acceptsChat: (sender, text) => this.gameDirective(agent, sender, text),
+      siblingJobs: () => [...this.agents.values()].filter(peer => peer !== agent && peer.connected &&
+        !peer.paused && peer.job && !peer.job.signal.aborted).map(peer => peer.job.action),
     })
     this.agents.set(actorId, agent)
     try { await agent.connect() } catch (error) {
@@ -128,6 +182,7 @@ export class MinecraftSidekickRuntime {
   }
 
   async shutdown() {
+    clearTimeout(this.banterTimer)
     await this.bridge.close()
     await Promise.all([...this.agents.keys()].map(name => this.dismiss(name)))
   }
@@ -206,6 +261,8 @@ export class MinecraftSidekickRuntime {
     }))
     const game_data = { online_count: snapshots.filter(([, state]) => state.connected).length,
       permission_specs: MC_PERMISSION_SPECS,
+      multi_ai: { autonomous: this.config.autonomous && !this.config.owner,
+        banter_enabled: this.config.banter, banter_count: this.banterCount },
       companions: Object.fromEntries(snapshots.map(([agent, state]) => [agent.actorId, {
         position: state.position, inventory: state.inventory, time_of_day: state.timeOfDay, budget: state.budget, mode: state.mode,
       }])),

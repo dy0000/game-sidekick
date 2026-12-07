@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
-  buildToolCatalog, ClaimTable, chooseOfflineAction, defaultPermissions, MC_PERMISSION_SPECS, MemoryStore, parseChatCommand,
+  buildOfflineBanter, buildToolCatalog, ClaimTable, chooseOfflineAction, defaultPermissions,
+  MC_PERMISSION_SPECS, MemoryStore, parseChatCommand, pickAutonomousCraft,
 } from '../src/domain.js'
 import { LlmClient } from '../src/llm.js'
 
@@ -94,6 +95,39 @@ test('offline planning prioritizes survival, permissions, sleep, then following'
   assert.equal(chooseOfflineAction(safe, defaults), state.order)
   assert.deepEqual(chooseOfflineAction({ ...safe, order: null }, defaults), { action: 'sleep' })
   assert.deepEqual(chooseOfflineAction({ ...safe, order: null, night: false }, defaults), { action: 'follow' })
+})
+
+test('free bots make tools, store when a chest is nearby and split gathering from mining', () => {
+  for (const [inventory, item] of [
+    [{ oak_log: 1 }, 'oak_planks'], [{ spruce_log: 1 }, 'spruce_planks'],
+    [{ oak_planks: 4 }, 'crafting_table'], [{ crafting_table: 1, oak_planks: 4 }, 'stick'],
+    [{ crafting_table: 1, oak_planks: 3, stick: 2 }, 'wooden_pickaxe'],
+    [{ crafting_table: 1, oak_planks: 3, stick: 2, stone_pickaxe: 1 }, 'wooden_axe'],
+    [{ oak_log: 1, wooden_pickaxe: 1, stone_axe: 1 }, null], [{ oak_planks: 1 }, null],
+  ]) assert.equal(pickAutonomousCraft(inventory), item)
+
+  const state = { mode: 'free', hp: 20, food: 20, gatherAvailable: true, mineAvailable: true, hasPickaxe: true, freeSlots: 4 }
+  const plan = (changes, perms = {}) => chooseOfflineAction({ ...state, ...changes }, { ...defaultPermissions(), ...perms })
+  assert.deepEqual(plan({ chestNearby: true, craftTarget: 'stick' }), { action: 'store' })
+  assert.deepEqual(plan({ craftTarget: 'stick' }), { action: 'craft', item: 'stick', count: 1 })
+  assert.equal(plan({}).action, 'gather')
+  assert.equal(plan({ peerChopping: true }).action, 'mine')
+  assert.equal(plan({ logsCount: 6 }).action, 'mine')
+  assert.equal(plan({}, { gather: false }).action, 'mine')
+  assert.equal(plan({ hasPickaxe: false, gatherAvailable: false }).action, 'idle')
+})
+
+test('offline banter refers to actual inventory and offers permitted complementary work', () => {
+  const speaker = { inventory: { wooden_pickaxe: 1 }, mode: 'free', permissions: defaultPermissions(), food: 20 }
+  const partner = { activeJob: 'chop', inventory: { diamond: 3 } }
+  const first = buildOfflineBanter(speaker, partner)
+  assert.equal(first.suggestedAction, 'mine')
+  assert.match(first.reply, /我有镐/u)
+  const second = buildOfflineBanter({ ...speaker, inventory: {} }, partner, first.reply)
+  assert.equal(second.suggestedAction, 'gather')
+  assert.match(second.reply, /^收到/u)
+  assert.doesNotMatch(second.reply, /镐|钻石|我有/u)
+  assert.equal(buildOfflineBanter({ ...speaker, mode: 'idle' }, partner).suggestedAction, null)
 })
 
 test('local memory persists, resolves, and forgets notes across instances', async t => {

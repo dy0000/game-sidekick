@@ -46,6 +46,7 @@ class PushAdapterBridge:
         config_loader: Callable[[], tuple[dict[str, Any], dict[str, str]]],
         auto_summon_setter: Callable[[bool], bool] | None = None,
         stale_seconds: float = 15.0,
+        banter_interval_s: float = 75.0,
     ):
         self.game_id = game_id
         self.version = version
@@ -53,6 +54,11 @@ class PushAdapterBridge:
         self._config_loader = config_loader
         self._auto_summon_setter = auto_summon_setter
         self._stale_seconds = stale_seconds
+        self._banter_interval_s = banter_interval_s
+        self._last_banter_at = 0.0
+        self._banter_in_flight = False
+        self._banter_index = 0
+        self._banter_count = 0
 
         self._lock = threading.Lock()
         self._session_id = uuid.uuid4().hex
@@ -118,6 +124,7 @@ class PushAdapterBridge:
     def handle_game_sync(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Called by the game mod (e.g. DST Lua TheSim:QueryServer) on every heartbeat."""
         inbound_chats: list[dict[str, Any]] = []
+        banter = None
         cfg, _ = self._config_loader()
         persona = resolve_persona_profile(cfg)
 
@@ -202,8 +209,25 @@ class PushAdapterBridge:
                     data = dict(ev["data"]) if isinstance(ev.get("data"), dict) else {}
                     self._push_event_locked(kind, actor_id, actor_name, text, data)
 
-            orders = list(self._pending_orders)
+            # Apply player commands first, so their turn change invalidates older banter.
+            orders = sorted(self._pending_orders, key=lambda order: order.get("mode") == "banter")
             self._pending_orders.clear()
+            interval = cfg.get("CoopPeerBanterIntervalSeconds", self._banter_interval_s)
+            if type(interval) not in (int, float) or not 0 < interval < float("inf"):
+                interval = self._banter_interval_s
+            if (not inbound_chats and not orders and not self._banter_in_flight and cfg.get("CoopPeerBanter", True)
+                    and (not self._last_banter_at or self._last_sync_at - self._last_banter_at >= interval)):
+                peers = [p for p in payload.get("peers") or [] if p.get("running") and p.get("actor_id")]
+                if len(peers) >= 2:
+                    i = self._banter_index % len(peers)
+                    peer_a = peers[i]
+                    others = peers[i + 1:] + peers[:i]
+                    shard = peer_a.get("shard_id", peer_a.get("location"))
+                    peer_b = next((p for p in others if p.get("shard_id", p.get("location")) == shard), others[0])
+                    self._banter_in_flight = True
+                    self._banter_index += 1
+                    banter = (self._session_id, self.brain, payload.get("clock") or {}, peer_a, peer_b,
+                              self._peer_book_locked(peer_a["actor_id"]), self._peer_book_locked(peer_b["actor_id"]))
 
         # Process any in-game /ai chats asynchronously so the Lua sync call returns instantaneously!
         for item in inbound_chats:
@@ -212,6 +236,8 @@ class PushAdapterBridge:
                 args=(item,),
                 daemon=True,
             ).start()
+        if banter is not None:
+            threading.Thread(target=self._run_peer_banter, args=banter, daemon=True).start()
 
         return {
             "ok": True,
@@ -225,6 +251,37 @@ class PushAdapterBridge:
                 "goal": str(cfg.get("CoopGoal") or ""),
             },
         }
+
+    def _run_peer_banter(
+        self, session: str, brain: SidekickBrain, clock: dict[str, Any], peer_a: dict[str, Any], peer_b: dict[str, Any],
+        book_a: SidekickMemoryStore, book_b: SidekickMemoryStore,
+    ) -> None:
+        def send(peer: dict[str, Any], result: tuple[str, str | None, bool], meta: dict[str, Any]) -> bool:
+            reply, directive, used_model = result
+            with self._lock:
+                if session != self._session_id or brain is not self.brain:
+                    return False
+                self._pending_orders.append({
+                    "op": "brain_reply", "order_id": f"ord-{uuid.uuid4().hex[:8]}", "peer_id": peer["actor_id"],
+                    "mode": "banter", "turn": peer.get("turn", 0), "used_model": used_model,
+                    "reply": reply, "directive": directive or "",
+                })
+                self._push_event_locked("peer_chat", peer["actor_id"], peer["name"], reply, {"banter": True, **meta})
+                return True
+
+        try:
+            first = brain.respond_peer_banter(speaker=peer_a, partner=peer_b, clock=clock, memory=book_a)
+            if not send(peer_a, first, {"to": peer_b["name"]}):
+                return
+            second = brain.respond_peer_banter(speaker=peer_b, partner=peer_a, clock=clock, memory=book_b,
+                                               incoming_line=first[0], incoming_speaker=peer_a["name"])
+            if send(peer_b, second, {"reply_to": peer_a["name"]}):
+                with self._lock:
+                    self._banter_count += 1
+        finally:
+            with self._lock:
+                self._last_banter_at = time.monotonic()
+                self._banter_in_flight = False
 
     def _run_brain_reply(self, item: dict[str, Any]) -> None:
         peer_id, mode, user_text = item["peer_id"], item["mode"], item["text"]
@@ -308,7 +365,7 @@ class PushAdapterBridge:
                     "phase": "idle",
                     "maintenance": {"release": "never-acquired", "pendingActions": 0, "pendingTransactions": 0, "blockers": []},
                     "live_state": {"peers": []},
-                    "game_data": {"online_count": 0, "auto_summon": auto_summon},
+                    "game_data": {"online_count": 0, "auto_summon": auto_summon, "peer_banter_count": self._banter_count},
                 }
 
             st = self._state
@@ -318,6 +375,7 @@ class PushAdapterBridge:
             gd.setdefault("online_count", int(gd.get("online_count", 1)))
             gd["auto_summon"] = bool(gd.get("auto_summon", auto_summon))
             gd["latest_event_seq"] = self._event_seq
+            gd["peer_banter_count"] = self._banter_count
 
             return {
                 "protocol": self.PROTOCOL,

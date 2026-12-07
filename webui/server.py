@@ -541,7 +541,7 @@ class WebUIState:
         self.dst_bridge: Any = (
             PushAdapterBridge(
                 game_id="dont-starve-together",
-                version="0.5.0",
+                version="0.5.1",
                 data_dir=self.together_dir / "data",
                 config_loader=lambda: (self.read_config(), parse_env_file(self.env_path())),
                 auto_summon_setter=self._persist_auto_summon,

@@ -164,7 +164,7 @@ local function SetSidekickJob(inst, label)
     inst.sidekick_job = tostring(label or "自主求生")
 end
 
-local function SayLine(inst, text, source)
+local function SayLine(inst, text, source, mode)
     if not text or #text == 0 then
         return
     end
@@ -172,7 +172,7 @@ local function SayLine(inst, text, source)
         inst.components.talker:Say(text)
         Outings.Remember(inst, "partner", text, source or "local")
         local manager = SidekickManager
-        if manager and manager:IsHubConnected() then
+        if mode ~= "banter" and manager and manager:IsHubConnected() then -- The Hub already recorded banter.
             manager:SendHubEvent("peer_chat", inst.sidekick_id, inst.sidekick_name, text,
                 { data = { source = source or "local", used_model = source == "model" } })
         end

@@ -1,8 +1,8 @@
-# 我的世界 Java 版联机伙伴 · v0.1.0
+# 我的世界 Java 版联机伙伴 · v0.2.0
 
 Game Sidekick 通过 Mineflayer 让 1–3 名伙伴以普通玩家身份进入 Java 版世界，无需安装客户端或服务端 Mod。
 
-1. 安装 Node.js 20.12 或更新版本。解压 `GameSidekick-Minecraft-v0.1.0.zip` 后，运行 Windows 的 `install.bat` 或 macOS / Linux 的 `bash install.sh`。从源码安装时，脚本在 `adapters/minecraft/installer/`。API Key 直接按回车即可跳过；自动化安装可用 `-NonInteractive`（PowerShell）或 `--non-interactive`（Bash）。
+1. 安装 Node.js 20.12 或更新版本。解压 `GameSidekick-Minecraft-v0.2.0.zip` 后，运行 Windows 的 `install.bat` 或 macOS / Linux 的 `bash install.sh`。从源码安装时，脚本在 `adapters/minecraft/installer/`。API Key 直接按回车即可跳过；自动化安装可用 `-NonInteractive`（PowerShell）或 `--non-interactive`（Bash）。
 2. 在 Java 版暂停菜单选择「对局域网开放」，记下聊天栏里的端口；使用独立服务端时，填它的地址和端口（通常是 25565）。默认 `--auth offline` 适用于允许离线登录的受信任世界。服务器要求正版认证时，改用 `--auth microsoft`，为每名伙伴使用独立且获准加入的 Java 账号。游戏版本默认自动识别，必要时可用 `--version` 指定受支持的版本。
 3. 在解压目录运行下面的命令，把端口和玩家名换成你的值。伙伴需要不同于房主的用户名；`--owner` 用于限定谁可以在游戏内发指令，也是跟随目标。
 
@@ -11,6 +11,14 @@ start-minecraft-sidekick.bat --host 127.0.0.1 --port 25565 --bots XiaoMai,XiaoSh
 ~~~
 
 macOS / Linux 用 `bash start-minecraft-sidekick.sh` 加相同参数；从源码可运行 `node adapters/minecraft/src/cli.js` 加相同参数。
+
+想让 2–3 名 AI 伙伴在无房主（不传 `--owner`，或显式加 `--autonomous`）的情况下自主开荒协作，直接省略 `--owner` 即可：
+
+~~~bat
+start-minecraft-sidekick.bat --host 127.0.0.1 --port 25565 --bots XiaoMai,XiaoShi
+~~~
+
+无房主自主模式下，伙伴默认进入 `free` 自由协作，按背包与队友状态自动分工（砍树、合木板/工作台/木镐/木斧、挖矿、满包存箱），并由单协调器按固定冷却（默认 `--banter-interval 60`，单位秒；加 `--no-banter` 可关闭）触发「一问一答」分工搭话，严格防止互相接龙刷屏。
 
 在游戏聊天栏输入 `!ai 状态`、`!ai XiaoMai mine iron 3` 或 `小石，合成 火把 8`。还可用 `砍树/chop`、`存箱/store`、`背包/bag`、`跟随/follow`、`自由/free`、`睡觉/sleep`、`暂停/pause`、`继续/resume` 和 `停止/stop`。原版服务器可能把 `/ai` 当成未知斜杠指令；此时使用 `!ai` 或直接叫伙伴名。游戏内未指定名字时由第一名在线伙伴响应；WebUI 或 MCP 有多名伙伴时需要指定。
 

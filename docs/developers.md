@@ -4,7 +4,7 @@
 
 这一页写给想用自己的 AI（Claude、Cursor、自写脚本）通过 `CoopBridge/v1` 接入运行中的游戏、扩展新游戏适配器，或从源码构建的开发者。玩家安装请看 [README](../README.md)。
 
-当前已发布星露谷物语（Stardew Valley 1.6.15 + SMAPI 4.5.2+）、饥荒联机版（Don't Starve Together Lua Mod `v0.5.0`）和我的世界 Java 版（Minecraft Mineflayer `v0.1.0`）三个适配器，其他联机游戏可按 [architecture.md](architecture.md) 接入同一套协议。
+当前已发布星露谷物语（Stardew Valley 1.6.15 + SMAPI 4.5.2+）、饥荒联机版（Don't Starve Together Lua Mod `v0.5.1`）和我的世界 Java 版（Minecraft Mineflayer `v0.2.0`）三个适配器，其他联机游戏可按 [architecture.md](architecture.md) 接入同一套协议。
 
 ## 设计原则
 

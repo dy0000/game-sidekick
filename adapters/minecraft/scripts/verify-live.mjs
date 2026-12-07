@@ -11,6 +11,7 @@ const { values: args } = parseArgs({ options: {
   port: { type: 'string', default: '55926' },
   bots: { type: 'string', default: 'XiaoMai,XiaoShi' },
   'bridge-port': { type: 'string', default: '0' },
+  'banter-interval': { type: 'string', default: '1500' },
 } })
 const port = Number(args.port)
 const bridgePort = Number(args['bridge-port'])
@@ -46,7 +47,7 @@ async function waitFor(check, description, timeoutMs) {
   const until = Date.now() + timeoutMs
   do {
     abort.signal.throwIfAborted()
-    if (check()) return
+    if (await check()) return
     await delay(100, undefined, { signal: abort.signal })
   } while (Date.now() < until)
   throw new Error(`Timed out waiting for ${description}`)
@@ -55,6 +56,7 @@ async function waitFor(check, description, timeoutMs) {
 try {
   runtime = new MinecraftSidekickRuntime({
     host: args.host, port, bots, bridgePort, connectionFile, configDir: join(dir, 'config'),
+    banterIntervalMs: Number(args['banter-interval']),
     permissions: { sleep: false }, botFactory: options => new VerifiedAgent(options),
     llm: { apiKey: '', baseUrl: 'https://api.deepseek.com' },
   })
@@ -87,9 +89,11 @@ try {
   assert.equal(caps.ready, true)
   const obs = await call('/observe')
   assert.equal(obs.game_data.online_count, 2)
+  assert.equal(obs.game_data.multi_ai.autonomous, true)
   for (const { actorId, bot } of agents) {
     const peer = obs.live_state.peers.find(entry => entry.actor_id === actorId)
     const state = obs.game_data.companions[actorId]
+    assert.equal(state.mode, 'free')
     const { x, y, z } = state.position
     assert.ok([x, y, z].every(Number.isFinite))
     // Physics keeps moving between the HTTP observation and this read.
@@ -100,6 +104,16 @@ try {
     assert.deepEqual(state.inventory, inventory)
     assert.equal(peer.free_slots, bot.inventory.emptySlotCount())
   }
+
+  await waitFor(async () => (await call('/observe')).game_data.multi_ai.banter_count >= 1,
+    'one autonomous banter exchange', 30_000)
+  const banter = (await call('/events?after=0')).events.filter(event => event.kind === 'peer_chat' && event.data.banter)
+  assert.deepEqual(banter.slice(0, 2).map(event => event.actor_id), bots.map(name => name.toLowerCase()))
+  assert.equal(banter[0].data.to, bots[1])
+  assert.equal(banter[1].data.reply_to, bots[0])
+  const silence = await call('/control', { session_id: obs.session_id, command_id: 'pause-second',
+    peer_id: agents[1].actorId, op: 'pause' })
+  assert.equal(silence.command_status, 'committed')
 
   const peer_id = agents[0].actorId
   const tools = await call('/tools')
@@ -130,7 +144,7 @@ try {
   client.destroy()
   const ticks = agents.map(agent => agent.ticks)
   await waitFor(() => agents.every((agent, i) => agent.connected && agent.ticks > ticks[i]), 'standalone bot ticks', 5000)
-  console.log(`Live verification passed for ${bots.join(', ')} on ${args.host}:${port}.`)
+  console.log(`Live verification passed: ${bots.join(', ')} entered free mode and exchanged banter on ${args.host}:${port}.`)
 } finally {
   client.destroy()
   try { await runtime?.close() } finally { await rm(dir, { recursive: true }) }

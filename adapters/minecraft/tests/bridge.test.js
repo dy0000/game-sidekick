@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { readFile, mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -22,7 +24,7 @@ class MockBotAgent extends BotAgent {
       entity: { position: { x: 12.5, y: 64, z: -2.5 } }, game: { dimension: 'overworld' },
       health: 17, food: 15, time: { day: 1, timeOfDay: 1000 }, players: {},
       inventory: { items: () => [{ name: 'oak_log', count: 3 }], emptySlotCount: () => 35 },
-      nearestEntity: () => null, pathfinder: { setGoal: () => {} },
+      nearestEntity: () => null, findBlock: () => null, pathfinder: { setGoal: () => {} },
       chat: text => this.messages.push(text),
     }
     this.phase = 'running'
@@ -39,13 +41,14 @@ class MockBotAgent extends BotAgent {
   }
 }
 
-async function startRuntime(t) {
+async function startRuntime(t, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'sidekick-bridge-'))
   const connectionFile = join(dir, 'minecraft.json')
   const runtime = new MinecraftSidekickRuntime({
     botFactory: options => new MockBotAgent(options), bots: ['XiaoMai'], bridgePort: 0,
     configDir: join(dir, 'config'), connectionFile, llm: { apiKey: '', baseUrl: 'http://127.0.0.1:1' },
     memory: { endpoint: undefined },
+    ...options,
   })
   t.after(async () => {
     try { await runtime.close() } finally { await rm(dir, { recursive: true }) }
@@ -77,7 +80,7 @@ test('Minecraft CoopBridge discovery, observation, commands, targeting and event
 
   const caps = await request('/capabilities')
   assertRequired('CapabilitiesResponse', caps)
-  assert.equal(caps.version, '0.1.0')
+  assert.equal(caps.version, '0.2.0')
   assert.equal(caps.ready, true)
   assert.ok(caps.control_ops.includes('set_perms'))
   const obs = await request('/observe')
@@ -165,4 +168,70 @@ test('bots tick without a connected HTTP client', { timeout: 2000 }, async t => 
   await agent.firstTick
   assert.ok(agent.ticks > 0)
   assert.equal(agent.getSnapshot().activeJob, 'mine')
+})
+
+test('ownerless bots start free and banter rotates in pairs without overwriting player orders', async t => {
+  const { runtime } = await startRuntime(t, { bots: ['XiaoMai', 'XiaoShi'] })
+  const [mai, shi] = [...runtime.agents.values()]
+  assert.deepEqual([mai.mode, shi.mode], ['free', 'free'])
+  assert.deepEqual(runtime.observe().game_data.multi_ai, { autonomous: true, banter_enabled: true, banter_count: 0 })
+  mai.applyOrder({ action: 'mine', item: 'stone', count: 5, raw: 'mine stone 5' })
+  const order = mai.order
+  shi.setPaused(true)
+  await runtime.runBanter()
+  assert.deepEqual([mai.messages.length, shi.messages.length], [0, 0])
+  shi.setPaused(false)
+  await Promise.all([runtime.runBanter(), runtime.runBanter()])
+  await runtime.runBanter() // A second trigger inside the cooldown is ignored.
+  const events = async () => {
+    const response = await fetch(runtime.bridge.url + '/coop/v1/events', { headers: {
+      Authorization: `Bearer ${runtime.bridge.token}`,
+    } })
+    return (await response.json()).events.filter(event => event.kind === 'peer_chat' && event.data.banter)
+  }
+  const [first, second, ...extra] = await events()
+  assert.deepEqual(extra, [])
+  assert.deepEqual([first.data, second.data], [
+    { source: 'offline', banter: true, to: 'XiaoShi' }, { source: 'offline', banter: true, reply_to: 'XiaoMai' },
+  ])
+  assert.deepEqual([mai.messages, shi.messages], [[`[AI] ${first.text}`], [`[AI] ${second.text}`]])
+  assert.equal(mai.order, order)
+  assert.equal(mai.goal, order.raw)
+  assert.equal(runtime.gameDirective(mai, 'XiaoShi', '!ai XiaoMai mine'), null)
+
+  runtime.lastBanterAt -= runtime.config.banterIntervalMs
+  await runtime.runBanter()
+  assert.deepEqual((await events()).map(event => event.actor_id), ['xiaomai', 'xiaoshi', 'xiaoshi', 'xiaomai'])
+  await runtime.dismiss(shi.name)
+  runtime.lastBanterAt -= runtime.config.banterIntervalMs
+  await runtime.runBanter()
+  assert.equal(runtime.observe().game_data.multi_ai.banter_count, 2)
+})
+
+test('banter model receives both live inventories and hears the first line exactly once', async t => {
+  const requests = []
+  const server = createServer(async (req, res) => {
+    const raw = []
+    for await (const part of req) raw.push(part)
+    const { messages } = JSON.parse(Buffer.concat(raw))
+    const sent = JSON.parse(messages[1].content)
+    requests.push(sent)
+    const content = sent.incomingLine ? '好，我也看看附近。' : '我这儿有三块橡木，先做工具。'
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ choices: [{ message: { content } }] }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const { runtime } = await startRuntime(t, { bots: ['XiaoMai', 'XiaoShi'],
+    llm: { apiKey: 'fixture', baseUrl: `http://127.0.0.1:${server.address().port}` },
+  })
+  await runtime.runBanter()
+  const [mai, shi] = [...runtime.agents.values()]
+  assert.deepEqual([mai.messages, shi.messages], [['[AI] 我这儿有三块橡木，先做工具。'], ['[AI] 好，我也看看附近。']])
+  assert.deepEqual(requests.map(({ speaker, partner, incomingLine, incomingSpeaker }) => [
+    speaker.name, speaker.inventory, partner.name, partner.inventory, incomingLine, incomingSpeaker,
+  ]), [
+    ['XiaoMai', { oak_log: 3 }, 'XiaoShi', { oak_log: 3 }, undefined, undefined],
+    ['XiaoShi', { oak_log: 3 }, 'XiaoMai', { oak_log: 3 }, '我这儿有三块橡木，先做工具。', 'XiaoMai'],
+  ])
 })
