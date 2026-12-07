@@ -10,7 +10,7 @@ internal sealed partial class FarmhandCompanion {
 
     private string? LastWork(int beforeDay) {
         if(beforeDay<=0||!config.CoopRemember||journal==null)return null;
-        var entry=journal.RecentSummaries(beforeDay-1,1).FirstOrDefault();
+        var entry=journal is HttpSidekickMemory?previousSummary:journal.RecentSummaries(beforeDay-1,1).FirstOrDefault();
         if(entry==null||entry.Day>=beforeDay)return null;
         string body=HumanizeSummary(entry.Text);
         if(body.Length==0)return null;
@@ -18,7 +18,7 @@ internal sealed partial class FarmhandCompanion {
     }
 
     private void GreetOnJoining() {
-        if(!greetPending||DateTime.UtcNow<greetAfter||!ChatPeerAvailable()||session is not {} s)return;
+        if(!greetPending||journalLoad is {Remind:true}||DateTime.UtcNow<greetAfter||!ChatPeerAvailable()||session is not {} s)return;
         greetPending=false;greeted=(s.Farm,s.Host,s.Guest.UniqueMultiplayerID);
         bool returning=config.CoopRemember&&Game1.player.modData.TryGetValue(MetHostKey,out var prior)&&prior==s.Host.ToString();
         if(config.CoopRemember)Game1.player.modData[MetHostKey]=s.Host.ToString();

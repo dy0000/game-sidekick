@@ -235,10 +235,27 @@ def validate_voice_endpoint(base_url: str, suffix: str) -> tuple[str, bool]:
         raise ValueError("non_loopback_http_rejected")
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError("invalid_voice_url_components")
-    trimmed = addr.rstrip("/")
+    trimmed = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc.lower(), parsed.path.rstrip("/"), "", ""))
     if suffix and not trimmed.lower().endswith(suffix.lower()):
         trimmed = trimmed + suffix
     return trimmed, is_loopback
+
+
+def voice_api_key(body: dict[str, Any], env: dict[str, str], url: str, suffix: str,
+                  saved_base: str, key_name: str) -> str:
+    explicit = str(body.get("api_key") or "").strip()
+    if explicit:
+        return explicit
+    saved_key = env.get(key_name)
+    if saved_key and saved_base and url == validate_voice_endpoint(saved_base, suffix)[0]:
+        return saved_key
+    model_key = env.get("DEEPSEEK_API_KEY") or env.get("OPENAI_API_KEY")
+    if model_key:
+        model_base = env.get("DEEPSEEK_BASE_URL") or env.get("OPENAI_BASE_URL") or "https://api.deepseek.com"
+        model_url, _ = validate_model_base_url(model_base)
+        if url == validate_voice_endpoint(model_url.removesuffix("/chat/completions"), suffix)[0]:
+            return model_key
+    return ""
 
 
 def parse_voice_intent(
@@ -485,6 +502,8 @@ class WebUIState:
             cfg["CoopMode"] = "auto"
         if str(cfg.get("CoopMemoryProvider") or "") not in ALLOWED_MEMORY_PROVIDERS:
             cfg["CoopMemoryProvider"] = "local_json"
+        if cfg["CoopMemoryProvider"] in ("http", "hybrid") and not str(cfg.get("CoopMemoryEndpoint") or "").strip():
+            raise ValueError(f"CoopMemoryEndpoint is required for CoopMemoryProvider={cfg['CoopMemoryProvider']}")
         cfg["CoopSharedMemory"] = cfg.get("CoopSharedMemory") is True
         cfg["CoopAutoSummon"] = bool(cfg.get("CoopAutoSummon", True))
         cfg["CoopPlayAlong"] = bool(cfg.get("CoopPlayAlong", False))
@@ -510,6 +529,12 @@ class WebUIState:
             env_updates["OPENAI_API_KEY"] = ""
         elif isinstance(body.get("api_key"), str) and body["api_key"].strip():
             env_updates["DEEPSEEK_API_KEY"] = body["api_key"].strip()
+        elif "DEEPSEEK_BASE_URL" in env_updates:
+            env_vals = self._files[profile.id].read_env(self.env_path(cfg, profile=profile))
+            saved_url = env_vals.get("DEEPSEEK_BASE_URL") or env_vals.get("OPENAI_BASE_URL") or "https://api.deepseek.com"
+            if urllib.parse.urlsplit(saved_url).netloc.lower() != urllib.parse.urlsplit(env_updates["DEEPSEEK_BASE_URL"]).netloc.lower():
+                env_updates["DEEPSEEK_API_KEY"] = ""
+                env_updates["OPENAI_API_KEY"] = ""
 
         path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         if env_updates:
@@ -681,12 +706,24 @@ class WebUIState:
         return self._bridge_client(game_id), {key: body[key] for key in fields if key in body}
 
     def live_control(self, body: dict[str, Any]) -> dict[str, Any]:
-        client, fields = self._live_command(body, ("peer_id", "peer_name", "text", "key", "enabled", "gold_limit", "command_id"))
-        return client.control(str(body["op"]), **fields)
+        op = body.get("op")
+        if not isinstance(op, str) or not op.strip():
+            raise ValueError("op_required")
+        try:
+            client, fields = self._live_command(body, ("peer_id", "peer_name", "text", "key", "enabled", "gold_limit", "command_id"))
+            return client.control(op, **fields)
+        except NETWORK_ERRORS as exc:
+            raise ValueError("game_not_connected") from exc
 
     def live_chat(self, body: dict[str, Any]) -> dict[str, Any]:
-        client, fields = self._live_command(body, ("peer_id", "peer_name", "mode", "command_id"))
-        return client.chat(str(body["text"]), **fields)
+        text = body.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("text_required")
+        try:
+            client, fields = self._live_command(body, ("peer_id", "peer_name", "mode", "command_id"))
+            return client.chat(text, **fields)
+        except NETWORK_ERRORS as exc:
+            raise ValueError("game_not_connected") from exc
 
     # ---------- Voice (TTS & STT & Smart Voice Command Dispatch) ----------
     def voice_config_path(self) -> Path:
@@ -810,19 +847,14 @@ class WebUIState:
             raise ValueError("tts_provider_not_server_side")
 
         env_vals = parse_env_file(self.env_path())
-        api_key = (
-            str(body.get("api_key") or "").strip()
-            or env_vals.get("TTS_API_KEY")
-            or env_vals.get("OPENAI_API_KEY")
-            or env_vals.get("DEEPSEEK_API_KEY")
-            or ""
-        )
+        saved_base = str(vcfg.get("tts_base_url") or "").strip()
 
         if provider == "openai":
             base_url = str(body.get("base_url") or vcfg.get("tts_base_url") or "").strip()
             if not base_url:
                 raise ValueError("missing_tts_base_url")
             url, is_loopback = validate_voice_endpoint(base_url, "/audio/speech")
+            api_key = voice_api_key(body, env_vals, url, "/audio/speech", saved_base, "TTS_API_KEY")
             if not api_key and not is_loopback:
                 raise ValueError("missing_tts_api_key")
             model = str(body.get("model") or vcfg.get("tts_model") or "gpt-4o-mini-tts").strip()
@@ -838,7 +870,7 @@ class WebUIState:
             req = urllib.request.Request(url, data=payload, method="POST")
             req.add_header("Content-Type", "application/json")
             if api_key:
-                req.add_header("Authorization", f"Bearer {api_key}")
+                req.add_unredirected_header("Authorization", f"Bearer {api_key}")
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({})) if is_loopback else urllib.request.build_opener()
             with opener.open(req, timeout=20) as resp:
                 data = resp.read(10 * 1024 * 1024 + 1)
@@ -850,6 +882,7 @@ class WebUIState:
         # Local GPT-SoVITS (/tts)
         base_url = str(body.get("base_url") or vcfg.get("tts_base_url") or "http://127.0.0.1:9880").strip()
         url, is_loopback = validate_voice_endpoint(base_url, "/tts")
+        api_key = voice_api_key(body, env_vals, url, "/tts", saved_base, "TTS_API_KEY")
         ref_audio = str(body.get("ref_audio") or vcfg.get("tts_ref_audio") or "").strip()
         prompt_text = str(body.get("prompt_text") or vcfg.get("tts_prompt_text") or "").strip()
         prompt_lang = str(body.get("prompt_lang") or vcfg.get("tts_prompt_lang") or "zh").strip()
@@ -867,7 +900,7 @@ class WebUIState:
         req = urllib.request.Request(url, data=json.dumps(req_obj, ensure_ascii=False).encode("utf-8"), method="POST")
         req.add_header("Content-Type", "application/json")
         if api_key:
-            req.add_header("Authorization", f"Bearer {api_key}")
+            req.add_unredirected_header("Authorization", f"Bearer {api_key}")
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({})) if is_loopback else urllib.request.build_opener()
         with opener.open(req, timeout=25) as resp:
             data = resp.read(10 * 1024 * 1024 + 1)
@@ -883,13 +916,8 @@ class WebUIState:
             raise ValueError("missing_stt_base_url")
         url, is_loopback = validate_voice_endpoint(base_url, "/audio/transcriptions")
         env_vals = parse_env_file(self.env_path())
-        api_key = (
-            str(body.get("api_key") or "").strip()
-            or env_vals.get("STT_API_KEY")
-            or env_vals.get("OPENAI_API_KEY")
-            or env_vals.get("DEEPSEEK_API_KEY")
-            or ""
-        )
+        api_key = voice_api_key(body, env_vals, url, "/audio/transcriptions",
+                                str(vcfg.get("stt_base_url") or "").strip(), "STT_API_KEY")
         if not api_key and not is_loopback:
             raise ValueError("missing_stt_api_key")
 
@@ -925,7 +953,7 @@ class WebUIState:
         req = urllib.request.Request(url, data=payload, method="POST")
         req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
         if api_key:
-            req.add_header("Authorization", f"Bearer {api_key}")
+            req.add_unredirected_header("Authorization", f"Bearer {api_key}")
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({})) if is_loopback else urllib.request.build_opener()
         with opener.open(req, timeout=25) as resp:
             raw = resp.read(1024 * 1024).decode("utf-8", errors="replace")

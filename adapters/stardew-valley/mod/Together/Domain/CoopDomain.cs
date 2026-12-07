@@ -265,7 +265,8 @@ public sealed class CoopReceiptBook {
             order.Enqueue(key);
             if(order.Count>Capacity) {
                 var oldest=order.Dequeue();
-                if(byId.Remove(oldest,out var evicted)&&!string.IsNullOrWhiteSpace(evicted.OrderId))
+                if(byId.Remove(oldest,out var evicted)&&!string.IsNullOrWhiteSpace(evicted.OrderId)&&
+                    byOrderId.TryGetValue(evicted.OrderId,out var mapped)&&mapped==oldest)
                     byOrderId.Remove(evicted.OrderId);
             }
             return receipt;

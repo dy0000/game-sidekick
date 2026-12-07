@@ -226,7 +226,7 @@ public sealed partial class ModEntry {
         job.PickupTiles=order.PendingPickup.Select(p=>new Point(p.X,p.Y)).ToList();
     }
     private void ResetSemanticWork() {
-        foreach(var j in semanticJobs.Values.Where(j=>j.status=="running").ToArray())try{SemanticReceipt(j.command_id,true);}catch(Exception boundaryError) when(boundaryError is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException){BoundaryLog.Failure("Cancel semantic work",boundaryError);j.status="cancelled";}
+        foreach(var j in semanticJobs.Values.Where(j=>j.status=="running").ToArray())try{SemanticReceipt(j.command_id,true);}catch(Exception e){BoundaryLog.Failure("Cancel semantic work",e);j.status="cancelled";}
     }
     private JsonElement WorkActor(string id)=>World().GetProperty("actors").EnumerateArray().First(a=>a.GetProperty("id").GetString()==id);
     private static int CompanionCargoSlots(JsonElement actor)=>actor.TryGetProperty("cargo_slots",out var slots)?slots.GetInt32():actor.GetProperty("cargo").EnumerateObject().Count();

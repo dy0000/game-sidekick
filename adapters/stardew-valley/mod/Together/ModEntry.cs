@@ -224,7 +224,7 @@ public sealed partial class ModEntry:Mod {
         try {
             foreach(var actor in World().GetProperty("actors").EnumerateArray())
                 if(actor.GetProperty("name").GetString()!=PartnerName&&Data.People.ContainsKey(actor.GetProperty("name").GetString()!))Request(actor.GetProperty("id").GetString()!,"follow");
-        }catch(Exception boundaryError) when(boundaryError is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException){BoundaryLog.Failure("Restore companion follow",boundaryError);Notice="队伍尚未就绪；靠近队友后可重新邀请。";}
+        }catch(Exception e){BoundaryLog.Failure("Restore companion follow",e);Notice="队伍尚未就绪；靠近队友后可重新邀请。";}
         EnsureBudget();autoAt=DateTime.UtcNow.AddSeconds(30);
         Helper.GameContent.InvalidateCache("Data/Characters");EnsureCustomPartner(true);
 #if SIDEKICK_LAB
@@ -239,7 +239,7 @@ public sealed partial class ModEntry:Mod {
     public string[] Names() {
         if(!Context.IsWorldReady)return Array.Empty<string>();
         var names=new HashSet<string>();
-        try{foreach(var actor in World().GetProperty("actors").EnumerateArray())names.Add(actor.GetProperty("name").GetString()!);}catch(Exception boundaryError) when(boundaryError is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException){BoundaryLog.Failure("Read companion names",boundaryError);}
+        try{foreach(var actor in World().GetProperty("actors").EnumerateArray())names.Add(actor.GetProperty("name").GetString()!);}catch(Exception e){BoundaryLog.Failure("Read companion names",e);}
         foreach(var npc in Game1.currentLocation.characters.Where(n=>!n.IsMonster && Vector2.Distance(n.Tile,Game1.player.Tile)<=8)) names.Add(npc.Name);
         if(names.Count==0)names.Add(Data.Selected);
         return names.OrderBy(n=>n).ToArray();
@@ -268,10 +268,10 @@ public sealed partial class ModEntry:Mod {
     public void Recruit() {
         if(!Connected || !Context.IsWorldReady)return;
         try{Request(Selected,"recruit");Current.DailyCompanion=true;Say(Selected,"那就一起走吧。今天想先做什么？");Notice="已邀请同行。";}
-        catch(Exception error) when(error is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException){BoundaryLog.Failure("Recruit companion",error);Notice="暂时无法邀请：请靠近角色，并检查队伍人数与角色日程。";}
+        catch(Exception e){BoundaryLog.Failure("Recruit companion",e);Notice="暂时无法邀请：请靠近角色，并检查队伍人数与角色日程。";}
     }
     public void Dismiss() {
-        Current.DailyCompanion=false;Cancel();try{var a=Actor(World(),Selected);if(a.HasValue)Request(a.Value.GetProperty("id").GetString()!,"dismiss");Notice="伙伴开始沿路返回自己的日程地点，到达后结束同行。";}catch(Exception boundaryError) when(boundaryError is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException){BoundaryLog.Failure("Dismiss companion",boundaryError);Notice="暂时不能结束同行。";}
+        Current.DailyCompanion=false;Cancel();try{var a=Actor(World(),Selected);if(a.HasValue)Request(a.Value.GetProperty("id").GetString()!,"dismiss");Notice="伙伴开始沿路返回自己的日程地点，到达后结束同行。";}catch(Exception e){BoundaryLog.Failure("Dismiss companion",e);Notice="暂时不能结束同行。";}
     }
     public void Send(string message,bool autonomous=false) {
         if(!Context.IsWorldReady || !Connected || string.IsNullOrWhiteSpace(message))return;
@@ -281,7 +281,7 @@ public sealed partial class ModEntry:Mod {
         if(Thinking){Notice="等我把这句话想完，或点停止。";return;}
         if(message.Length>400){Notice="一句话最多 400 字。";return;}
         EnsureBudget();if(Data.Calls>=Math.Clamp(Settings.MaxCallsPerDay,1,100)){Notice="今天的聊天额度用完啦，仍可继续约定和使用快捷活动。";return;}
-        JsonElement world;try{world=World();}catch(Exception boundaryError) when(boundaryError is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException){BoundaryLog.Failure("Read companion world",boundaryError);Notice="游戏状态暂不可用。";return;}
+        JsonElement world;try{world=World();}catch(Exception e){BoundaryLog.Failure("Read companion world",e);Notice="游戏状态暂不可用。";return;}
         RefreshFacts();pendingGoalWork=null;pendingAutonomous=false;pendingOptions.Clear();
         var person=Current; var actor=Actor(world,Selected);
         if(!autonomous){AddLine(person.Chat,"你",message);person.Social.Reply(message,Game1.Date.TotalDays);}
@@ -354,13 +354,13 @@ public sealed partial class ModEntry:Mod {
                 using var result=JsonDocument.Parse(api.CancelAction(job.Command));
                 if(result.RootElement.GetProperty("status").GetString()=="succeeded")ApplyResult(Selected,Current,result.RootElement);
                 else RecordInterrupted(Current,job,result.RootElement);
-            }catch(Exception boundaryError) when(boundaryError is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException){BoundaryLog.Failure("Cancel companion job",boundaryError);}
+            }catch(Exception e){BoundaryLog.Failure("Cancel companion job",e);}
             if(job.Status!="fulfilled") {
                 job.Status="cancelled";job.Command=null;job.Detail="由玩家结束";
                 AddLine(Current.Memories,"取消",$"{job.Title}，结束前完成 {job.Completed} 个步骤动作。");
             }
         }
-        try{var actor=Actor(World(),Selected);if(actor.HasValue)Request(actor.Value.GetProperty("id").GetString()!,"follow");}catch(Exception boundaryError) when(boundaryError is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException){BoundaryLog.Failure("Resume companion follow",boundaryError);}
+        try{var actor=Actor(World(),Selected);if(actor.HasValue)Request(actor.Value.GetProperty("id").GetString()!,"follow");}catch(Exception e){BoundaryLog.Failure("Resume companion follow",e);}
         Notice="已停止当前约定，恢复跟随。";Persist();
     }
     public void Resume(){if(Current.Job?.Status is "paused" or "waiting"){if(!Actor(World(),Selected).HasValue){Notice="先邀请同行，我们再继续之前的约定。";return;}Current.Job.Status="active";Current.Job.Command=null;Current.Job.WaitingSeconds=0;Notice="继续之前的约定。";Persist();}}

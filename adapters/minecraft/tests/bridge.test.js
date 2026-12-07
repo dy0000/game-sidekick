@@ -141,7 +141,7 @@ test('Minecraft CoopBridge discovery, observation, commands, targeting and event
   assert.equal(targeted.actor_id, 'xiaoshi')
   assert.equal(agent.messages.length, 0)
   assert.equal((await control('dismiss-1', 'dismiss', { peer_id: 'xiaoshi' })).command_status, 'committed')
-  const single = await chat('single')
+  const single = await request('/chat', { command_id: 'single', text: 'bag' })
   assert.equal(single.actor_id, 'xiaomai')
   assert.ok(single.reply.includes('oak_log ×3'))
   assert.equal(agent.messages.length, 1)

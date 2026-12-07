@@ -236,7 +236,7 @@
     },
     "ChatRequest": {
       "type": "object",
-      "required": ["session_id", "command_id", "text"],
+      "required": ["command_id", "text"],
       "properties": {
         "session_id": { "type": "string", "minLength": 1 },
         "command_id": { "type": "string", "minLength": 1, "maxLength": 120 },
@@ -263,6 +263,7 @@
       }
     },
     "EventsResponse": {
+      "description": "GET /events?after=0 may return the most recent events rather than the start of history. Clients must use next_cursor as the after value for the next request.",
       "type": "object",
       "required": ["protocol", "after", "next_cursor", "events"],
       "properties": {

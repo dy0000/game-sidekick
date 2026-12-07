@@ -172,9 +172,7 @@ internal sealed partial class CoopHostDirector {
         if(config.CoopRemember&&(root!=null||config.CoopHostAutoplay)) {
             string path=root!=null?FarmhandMemory.ChallengePath(root,Player.Name):
                 Path.Combine(helper.DirectoryPath,"data","farmhand",$"{Game1.uniqueIDForThisGame}-{Player.UniqueMultiplayerID}-coop-host.json");
-            journal=SidekickMemoryFactory.Create(root!=null?"local_json":config.CoopMemoryProvider,path,
-                $"stardew-valley:{Game1.uniqueIDForThisGame}:coop-host",config.CoopMemoryEndpoint,config.CoopMemoryTokenFile,
-                message=>monitor.Log(message,LogLevel.Warn),config.CoopSharedMemory?config.CoopPersona:null);
+            journal=SidekickMemoryFactory.Create("local_json",path,$"stardew-valley:{Game1.uniqueIDForThisGame}:coop-host",null);
         }
         BeginDay();
     }

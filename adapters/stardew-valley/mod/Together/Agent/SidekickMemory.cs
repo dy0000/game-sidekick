@@ -24,6 +24,7 @@ public interface ISidekickMemory {
     SidekickMemoryEntry[] OpenPromises(int day);
     SidekickMemoryEntry[] RecentSummaries(int day,int count=3);
     SidekickMemoryEntry[] Recall(string query,int day,bool planning=false);
+    Task<SidekickMemoryEntry[]> RecallAsync(string query,int day,bool planning=false)=>Task.FromResult(Recall(query,day,planning));
     bool Forget(string keyword);
 }
 
@@ -47,33 +48,37 @@ public sealed class NullSidekickMemory : ISidekickMemory {
 /// Never throws into the game tick loop; degrades gracefully on timeout or outage.
 /// </summary>
 public sealed class HttpSidekickMemory : ISidekickMemory {
-    private static readonly HttpClient DefaultClient=new(){Timeout=TimeSpan.FromMilliseconds(600)};
+    private static readonly HttpClient DefaultClient=new();
     private static readonly JsonSerializerOptions JsonOpts=new(){PropertyNameCaseInsensitive=true};
     private readonly string baseUrl;
     private readonly string namespaceKey;
     private readonly string? token;
+    private readonly string? tokenFile;
     private readonly string? companion;
     private readonly HttpClient client;
     private readonly Action<string>? warn;
     private readonly object recallGate=new();
     private readonly Dictionary<(string Query,int Day,bool Planning),RecallEntry> recalls=new();
-    private readonly Queue<(string Query,int Day,bool Planning)> recallOrder=new();
+    private readonly LinkedList<(string Query,int Day,bool Planning)> recallOrder=new();
     private readonly Queue<(string Path,object Body)> writes=new();
+    private Task? writeDrain;
     private long cooldownUntilUtcTicks;
 
     private sealed class RecallEntry {
         internal SidekickMemoryEntry[] Notes=Array.Empty<SidekickMemoryEntry>();
-        internal bool InFlight;
+        internal Task? Refresh;
     }
 
     public string ProviderId=>"http";
     public bool Durable {get;}
     public bool InCooldown=>DateTime.UtcNow.Ticks<Interlocked.Read(ref cooldownUntilUtcTicks);
 
-    public HttpSidekickMemory(string endpoint,string namespaceKey,string? token=null,Action<string>? warn=null,HttpClient? client=null,string? companion=null) {
+    public HttpSidekickMemory(string endpoint,string namespaceKey,string? token=null,Action<string>? warn=null,HttpClient? client=null,string? companion=null,string? tokenFile=null) {
         this.baseUrl=endpoint.Trim().TrimEnd('/');
         this.namespaceKey=namespaceKey;
         this.token=string.IsNullOrWhiteSpace(token)?null:token.Trim();
+        this.tokenFile=tokenFile?.StartsWith("~/",StringComparison.Ordinal)==true
+            ?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),tokenFile[2..]):tokenFile;
         this.companion=string.IsNullOrWhiteSpace(companion)?null:string.Concat(companion.Trim().EnumerateRunes().Take(80).Select(r=>r.ToString()));
         this.client=client??DefaultClient;
         this.warn=warn;
@@ -82,8 +87,6 @@ public sealed class HttpSidekickMemory : ISidekickMemory {
 
     public bool Note(int day,string kind,string text,string? entity=null,string? status=null) {
         if(!Durable)return false;
-        // The host keeps a separate local milestone bucket; v1 treats those events as finds.
-        if(kind=="milestone")kind="find";
         return QueueWrite("/memory/v1/note",new{ns=namespaceKey,day,kind,text,entity,status});
     }
 
@@ -99,29 +102,57 @@ public sealed class HttpSidekickMemory : ISidekickMemory {
         return QueueWrite("/memory/v1/resolve",new{ns=namespaceKey,day,keywords,status="done"});
     }
 
-    public SidekickMemoryEntry[] OpenPromises(int day)=>Recall("待办 约定",day,planning:true).Where(e=>e.Kind=="promise"&&(e.Status??"open")=="open").ToArray();
+    private static SidekickMemoryEntry[] LocalOpenPromises(SidekickMemoryEntry[] notes)=>notes.Where(e=>e.SourceGame==null&&e.Kind=="promise"&&(e.Status??"open")=="open").ToArray();
+    public SidekickMemoryEntry[] OpenPromises(int day)=>LocalOpenPromises(Recall("待办 约定",day,planning:true));
+    internal async Task<SidekickMemoryEntry[]> OpenPromisesAsync(int day)=>LocalOpenPromises(await RecallAsync("待办 约定",day,planning:true).ConfigureAwait(false));
 
-    public SidekickMemoryEntry[] RecentSummaries(int day,int count=3)=>Recall("昨天 干了什么",day,planning:false).Where(e=>e.Kind=="work_summary"&&e.SourceGame==null).Take(count).ToArray();
+    private static SidekickMemoryEntry[] LocalSummaries(SidekickMemoryEntry[] notes,int count)=>notes.Where(e=>e.Kind=="work_summary"&&e.SourceGame==null).Take(count).ToArray();
+    public SidekickMemoryEntry[] RecentSummaries(int day,int count=3)=>LocalSummaries(Recall("昨天 干了什么",day),count);
+    internal async Task<SidekickMemoryEntry[]> RecentSummariesAsync(int day,int count)=>LocalSummaries(await RecallAsync("昨天 干了什么",day).ConfigureAwait(false),count);
 
     public SidekickMemoryEntry[] Recall(string query,int day,bool planning=false) {
         if(!Durable)return Array.Empty<SidekickMemoryEntry>();
+        lock(recallGate)return StartRecall(query,day,planning)?.Notes??Array.Empty<SidekickMemoryEntry>();
+    }
+
+    public async Task<SidekickMemoryEntry[]> RecallAsync(string query,int day,bool planning=false) {
+        if(!Durable)return Array.Empty<SidekickMemoryEntry>();
+        RecallEntry? entry;
+        Task? refresh;
         lock(recallGate) {
-            if(recallOrder.TryPeek(out var oldest)&&oldest.Day!=day) {
-                recalls.Clear();recallOrder.Clear();
-            }
-            var key=(query,day,planning);
-            if(!recalls.TryGetValue(key,out var entry)) {
-                if(InCooldown)return Array.Empty<SidekickMemoryEntry>();
-                if(recallOrder.Count==64)recalls.Remove(recallOrder.Dequeue());
-                recalls[key]=entry=new();
-                recallOrder.Enqueue(key);
-            }
-            if(!entry.InFlight&&!InCooldown) {
-                entry.InFlight=true;
-                _=Task.Run(()=>RefreshRecall(entry,query,day,planning));
-            }
-            return entry.Notes;
+            entry=StartRecall(query,day,planning);
+            refresh=entry?.Refresh;
         }
+        if(refresh!=null)await refresh.ConfigureAwait(false);
+        lock(recallGate)return entry?.Notes??Array.Empty<SidekickMemoryEntry>();
+    }
+
+    internal Task PendingWrites() {
+        lock(writes)return writeDrain??Task.CompletedTask;
+    }
+
+    // The caller holds recallGate.
+    private RecallEntry? StartRecall(string query,int day,bool planning) {
+        for(var node=recallOrder.First;node!=null;) {
+            var next=node.Next;
+            if(node.Value.Day<day-1) {
+                recalls.Remove(node.Value);
+                recallOrder.Remove(node);
+            }
+            node=next;
+        }
+        var key=(query,day,planning);
+        if(!recalls.TryGetValue(key,out var entry)) {
+            if(InCooldown)return null;
+            if(recallOrder.Count==64) {
+                recalls.Remove(recallOrder.First!.Value);
+                recallOrder.RemoveFirst();
+            }
+            recalls[key]=entry=new();
+            recallOrder.AddLast(key);
+        }
+        if(entry.Refresh?.IsCompleted!=false&&!InCooldown)entry.Refresh=Task.Run(()=>RefreshRecall(entry,query,day,planning));
+        return entry;
     }
 
     private async Task RefreshRecall(RecallEntry entry,string query,int day,bool planning) {
@@ -143,10 +174,8 @@ public sealed class HttpSidekickMemory : ISidekickMemory {
                 if(Read("text") is {Length:>0} text)list.Add(new(d,Read("kind")??"find",text,Read("entity"),Read("status")){SourceGame=Read("source_game")});
             }
             lock(recallGate)entry.Notes=list.ToArray();
-        } catch(Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException) {
+        } catch(Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException or IOException or UnauthorizedAccessException or FormatException) {
             RecordFailure(path,e.Message);
-        } finally {
-            lock(recallGate)entry.InFlight=false;
         }
     }
 
@@ -160,7 +189,7 @@ public sealed class HttpSidekickMemory : ISidekickMemory {
         if(InCooldown)return false;
         lock(writes) {
             writes.Enqueue((path,body));
-            if(writes.Count==1)_=Task.Run(DrainWrites);
+            if(writes.Count==1)writeDrain=Task.Run(DrainWrites);
         }
         return true;
     }
@@ -169,32 +198,37 @@ public sealed class HttpSidekickMemory : ISidekickMemory {
         while(true) {
             (string path,object body) write;
             lock(writes)write=writes.Peek();
-            if(!InCooldown)await SendWrite(write.path,write.body).ConfigureAwait(false);
-            lock(writes) {
-                writes.Dequeue();
-                if(writes.Count==0)return;
+            bool more;
+            try {
+                if(!InCooldown)await SendWrite(write.path,write.body).ConfigureAwait(false);
+            } catch(Exception e) {
+                RecordFailure(write.path,e.Message);
+            } finally {
+                lock(writes) {
+                    writes.Dequeue();
+                    more=writes.Count>0;
+                    if(!more)writeDrain=null;
+                }
             }
+            if(!more)return;
         }
     }
 
     private async Task SendWrite(string path,object body) {
-        try {
-            string raw=await PostRaw(path,body).ConfigureAwait(false);
-            using var doc=JsonDocument.Parse(raw);
-            if(doc.RootElement.ValueKind!=JsonValueKind.Object||!doc.RootElement.TryGetProperty("ok",out var ok)||ok.ValueKind!=JsonValueKind.True)
-                RecordFailure(path,"provider did not confirm write");
-            else if(path=="/memory/v1/forget") {
-                // Discard entries as well as pending refreshes' ownership of the cache.
-                lock(recallGate){recalls.Clear();recallOrder.Clear();}
-            }
-        } catch(Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException) {
-            RecordFailure(path,e.Message);
+        string raw=await PostRaw(path,body).ConfigureAwait(false);
+        using var doc=JsonDocument.Parse(raw);
+        if(doc.RootElement.ValueKind!=JsonValueKind.Object||!doc.RootElement.TryGetProperty("ok",out var ok)||ok.ValueKind!=JsonValueKind.True)
+            RecordFailure(path,"provider did not confirm write");
+        else if(path=="/memory/v1/forget") {
+            // Discard entries as well as pending refreshes' ownership of the cache.
+            lock(recallGate){recalls.Clear();recallOrder.Clear();}
         }
     }
 
     private async Task<string> PostRaw(string path,object body) {
         using var req=new HttpRequestMessage(HttpMethod.Post,baseUrl+path);
-        if(token!=null)req.Headers.Authorization=new AuthenticationHeaderValue("Bearer",token);
+        string? bearer=string.IsNullOrWhiteSpace(tokenFile)?token:ReadToken(tokenFile);
+        if(bearer!=null)req.Headers.Authorization=new AuthenticationHeaderValue("Bearer",bearer);
         string json;
         if(companion==null)json=JsonSerializer.Serialize(body,JsonOpts);
         else {
@@ -203,19 +237,25 @@ public sealed class HttpSidekickMemory : ISidekickMemory {
             json=payload.ToJsonString(JsonOpts);
         }
         req.Content=new StringContent(json,Encoding.UTF8,"application/json");
-        using var resp=await client.SendAsync(req).ConfigureAwait(false);
+        using var timeout=new CancellationTokenSource(TimeSpan.FromMilliseconds(600));
+        using var resp=await client.SendAsync(req,timeout.Token).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
-        return await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+        return await resp.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
     }
 
     private void RecordFailure(string path,string reason) {
         Interlocked.Exchange(ref cooldownUntilUtcTicks,DateTime.UtcNow.AddSeconds(15).Ticks);
-        ReportWarning(warn,$"Remote sidekick memory {path} failed; cooling down for 15 seconds: {reason}");
+        warn?.Invoke($"Remote sidekick memory {path} failed; cooling down for 15 seconds: {reason}");
     }
 
-    internal static void ReportWarning(Action<string>? warn,string message) {
-        if(warn!=null)warn(message);
-        else System.Diagnostics.Trace.TraceWarning(message);
+    private static string ReadToken(string path) {
+        string raw=File.ReadAllText(path).Trim();
+        if(raw.StartsWith("{",StringComparison.Ordinal)) {
+            using var doc=JsonDocument.Parse(raw);
+            raw=doc.RootElement.ValueKind==JsonValueKind.Object&&doc.RootElement.TryGetProperty("token",out var t)&&t.ValueKind==JsonValueKind.String
+                ?t.GetString()!.Trim():"";
+        }
+        return raw.Length>0?raw:throw new FormatException("empty memory provider token");
     }
 }
 
@@ -258,9 +298,14 @@ public sealed class HybridSidekickMemory : ISidekickMemory {
     public SidekickMemoryEntry[] OpenPromises(int day)=>local.OpenPromises(day);
     public SidekickMemoryEntry[] RecentSummaries(int day,int count=3)=>local.RecentSummaries(day,count);
 
-    public SidekickMemoryEntry[] Recall(string query,int day,bool planning=false) {
-        var primary=local.Recall(query,day,planning);
-        var extra=remote.Recall(query,day,planning);
+    public SidekickMemoryEntry[] Recall(string query,int day,bool planning=false)=>
+        Merge(local.Recall(query,day,planning),remote.Recall(query,day,planning),planning);
+
+    public async Task<SidekickMemoryEntry[]> RecallAsync(string query,int day,bool planning=false)=>
+        Merge(await local.RecallAsync(query,day,planning).ConfigureAwait(false),
+            await remote.RecallAsync(query,day,planning).ConfigureAwait(false),planning);
+
+    private static SidekickMemoryEntry[] Merge(SidekickMemoryEntry[] primary,SidekickMemoryEntry[] extra,bool planning) {
         if(extra.Length==0)return primary;
         var seen=new HashSet<string>(primary.Select(e=>e.Kind+"|"+e.Text),StringComparer.Ordinal);
         var merged=new List<SidekickMemoryEntry>(primary);
@@ -282,29 +327,9 @@ public static class SidekickMemoryFactory {
     public static ISidekickMemory Create(string? provider,string? localPath,string namespaceKey,string? endpoint,string? tokenFile=null,Action<string>? warn=null,string? companion=null) {
         string mode=(provider??"local_json").Trim().ToLowerInvariant();
         if(mode=="none")return new NullSidekickMemory();
-        string? token=ReadToken(tokenFile,warn);
-        if(mode=="http"&&!string.IsNullOrWhiteSpace(endpoint))return new HttpSidekickMemory(endpoint,namespaceKey,token,warn,companion:companion);
+        if(mode=="http"&&!string.IsNullOrWhiteSpace(endpoint))return new HttpSidekickMemory(endpoint,namespaceKey,warn:warn,companion:companion,tokenFile:tokenFile);
         var local=new FarmhandMemory(localPath);
-        if(mode=="hybrid"&&!string.IsNullOrWhiteSpace(endpoint))return new HybridSidekickMemory(local,new HttpSidekickMemory(endpoint,namespaceKey,token,warn,companion:companion));
+        if(mode=="hybrid"&&!string.IsNullOrWhiteSpace(endpoint))return new HybridSidekickMemory(local,new HttpSidekickMemory(endpoint,namespaceKey,warn:warn,companion:companion,tokenFile:tokenFile));
         return local;
-    }
-
-    private static string? ReadToken(string? tokenFile,Action<string>? warn) {
-        if(string.IsNullOrWhiteSpace(tokenFile))return null;
-        if(tokenFile.StartsWith("~/",StringComparison.Ordinal))
-            tokenFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),tokenFile[2..]);
-        if(!File.Exists(tokenFile))return null;
-        try {
-            string raw=File.ReadAllText(tokenFile).Trim();
-            if(raw.StartsWith("{",StringComparison.Ordinal)) {
-                using var doc=JsonDocument.Parse(raw);
-                if(doc.RootElement.TryGetProperty("token",out var t)&&t.ValueKind==JsonValueKind.String)return t.GetString();
-                return null;
-            }
-            return raw.Length>0?raw:null;
-        }catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException){
-            HttpSidekickMemory.ReportWarning(warn,$"Could not read remote sidekick memory token file: {e.Message}");
-            return null;
-        }
     }
 }

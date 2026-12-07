@@ -137,6 +137,7 @@ class MemoryProviderServerTest(unittest.TestCase):
         self.shared_note(other_dst, "find", "gold " + "x" * 395, entity="1, 2, 3")
         self.shared_note(MC, "work_summary", "gold stored")
         self.shared_note(MC, "promise", "gold task finished", status="done")
+        self.shared_note(MC, "promise", "gold task expired", status="expired")
         now = int(time.time() * 1000)
         db = sqlite3.connect(self.store.db_path)
         try:
@@ -146,7 +147,7 @@ class MemoryProviderServerTest(unittest.TestCase):
         finally:
             db.close()
         entries = self.shared_recall(DST, "gold", day=2, limit=10)
-        self.assertEqual([(e["day"], e["entity"]) for e in entries], [(2, None)] * 4)
+        self.assertEqual([(e["day"], e["entity"]) for e in entries], [(2, None)] * 5)
         by_text = {e["text"].split("】", 1)[1]: e for e in entries}
         promise = by_text["gold delivery"]
         self.assertEqual((promise["kind"], promise["status"], promise["text"]),
@@ -155,7 +156,36 @@ class MemoryProviderServerTest(unittest.TestCase):
         self.assertTrue(found["text"].startswith("【饥荒联机版·另一个世界·那边的发现·昨天】gold "))
         self.assertEqual(len(found["text"]), 400)
         self.assertEqual(by_text["gold stored"]["text"], "【我的世界·刚才】gold stored")
-        self.assertEqual((by_text["gold task finished"]["kind"], by_text["gold task finished"]["status"]), ("promise", "done"))
+        for text, label in (("gold task finished", "已兑现的约定"), ("gold task expired", "过期的约定")):
+            entry = by_text[text]
+            self.assertEqual((entry["kind"], entry["status"], entry["text"]),
+                             ("find", None, f"【我的世界·{label}·刚才】{text}"))
+
+    def test_stardew_same_save_neither_shares_nor_forgets_peer_entries(self) -> None:
+        host = "stardew-valley:farm:coop-host"
+        other_save = "stardew-valley:other:host:guest"
+        self.shared_note(SDV, "find", "oak on this farm", day=1)
+        self.shared_note(host, "find", "oak found by same-save host", day=1)
+        self.shared_note(other_save, "find", "oak on another farm")
+        entries = self.shared_recall(SDV, "oak")
+        self.assertEqual([e["text"] for e in entries], [
+            "oak on this farm", "【星露谷物语·另一个存档·那边的发现·刚才】oak on another farm",
+        ])
+        result = self.post("/memory/v1/forget", {"ns": SDV, "companion": PERSONA, "keyword": "oak"})
+        self.assertEqual(result["removed"], 2)
+        self.assertEqual([e["text"] for e in self.shared_recall(host, "oak")], ["oak found by same-save host"])
+
+    def test_forget_treats_like_metacharacters_as_literal_and_rejects_short_keywords(self) -> None:
+        for text in (r"oak a\%_b", "oak aXb", "oak elsewhere"):
+            self.shared_note(SDV, "find", text, day=1)
+        for keyword in ("%", " _ ", "  "):
+            response = self.post("/memory/v1/forget", {"ns": SDV, "companion": PERSONA, "keyword": keyword})
+            self.assertEqual(response["removed"], 0)
+        for keyword in (r"\%", "%_", "_b"):
+            self.shared_note(MC, "find", r"oak a\%_b")
+            response = self.post("/memory/v1/forget", {"ns": SDV, "companion": PERSONA, "keyword": keyword})
+            self.assertEqual(response["removed"], 2 if keyword == r"\%" else 1)
+        self.assertCountEqual([e["text"] for e in self.shared_recall(SDV, "oak")], ["oak aXb", "oak elsewhere"])
 
     def test_dedupe_preserves_local_copy_and_does_not_consume_shared_quota(self) -> None:
         self.shared_note(SDV, "find", "Oak  Camp", day=3)

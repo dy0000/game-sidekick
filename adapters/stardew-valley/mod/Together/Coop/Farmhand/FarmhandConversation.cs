@@ -27,6 +27,8 @@ internal sealed partial class FarmhandCompanion {
     private int? companyFishFrom;
     private string? waitingOutside;
     private SidekickMemoryEntry[] duePromises=Array.Empty<SidekickMemoryEntry>();
+    private (Task<(SidekickMemoryEntry[] Promises,SidekickMemoryEntry? Summary)> Task,bool Remind)? journalLoad;
+    private SidekickMemoryEntry? previousSummary;
     private bool morningReminder;
     private CancellationTokenSource? chatCancellation;
 
@@ -46,7 +48,7 @@ internal sealed partial class FarmhandCompanion {
         string ns=$"stardew-valley:{binding.Farm}:{binding.Host}:{binding.Guest.UniqueMultiplayerID}";
         string provider=!config.CoopRemember?"none":challenge?"local_json":config.CoopMemoryProvider;
         journal=SidekickMemoryFactory.Create(provider,path,ns,config.CoopMemoryEndpoint,config.CoopMemoryTokenFile,
-            message=>monitor.Log(message,StardewModdingAPI.LogLevel.Warn),config.CoopSharedMemory?config.CoopPersona:null);
+            message=>monitor.LogOnce(message,StardewModdingAPI.LogLevel.Warn),config.CoopSharedMemory?config.CoopPersona:null);
         LoadPromises();
     }
 
@@ -80,6 +82,7 @@ internal sealed partial class FarmhandCompanion {
         companyFishFrom=null;
         bringRodRequested=false;
         duePromises=Array.Empty<SidekickMemoryEntry>();
+        journalLoad=null;previousSummary=null;
         conversation.Clear();chatInbox.Clear();journal=null;advice="";lastPlan="";pendingFind="";findItem="";adviceDay=findDay=-1;
     }
 
@@ -140,7 +143,25 @@ internal sealed partial class FarmhandCompanion {
     private string CurrentAdvice()=>adviceDay==day?advice:"";
 
     private void LoadPromises(bool remind=true) {
-        var open=journal?.OpenPromises(day)??Array.Empty<SidekickMemoryEntry>();
+        if(journal is HttpSidekickMemory remote) {
+            if(remind){duePromises=Array.Empty<SidekickMemoryEntry>();previousSummary=null;morningReminder=false;}
+            bool loadSummary=remind||journalLoad is {Remind:true};
+            journalLoad=(ReadJournal(remote,day,loadSummary),loadSummary);
+        } else {
+            journalLoad=null;previousSummary=null;
+            ApplyPromises(journal?.OpenPromises(day)??Array.Empty<SidekickMemoryEntry>(),remind);
+        }
+    }
+
+    private static async Task<(SidekickMemoryEntry[] Promises,SidekickMemoryEntry? Summary)> ReadJournal(HttpSidekickMemory remote,int day,bool loadSummary) {
+        await remote.PendingWrites().ConfigureAwait(false);
+        var promises=remote.OpenPromisesAsync(day);
+        var summaries=loadSummary?remote.RecentSummariesAsync(day-1,1):Task.FromResult(Array.Empty<SidekickMemoryEntry>());
+        await Task.WhenAll(promises,summaries).ConfigureAwait(false);
+        return (await promises.ConfigureAwait(false),(await summaries.ConfigureAwait(false)).FirstOrDefault());
+    }
+
+    private void ApplyPromises(SidekickMemoryEntry[] open,bool remind) {
         foreach(var promise in open.Where(p=>day-p.Day>2))journal!.ResolvePromise(promise.Text,"expired");
         duePromises=open.Where(p=>day-p.Day<=2&&FarmhandPrompt.PromiseDue(p,day)).ToArray();
         if(remind)morningReminder=duePromises.Any(p=>p.Day<day);
@@ -242,31 +263,31 @@ internal sealed partial class FarmhandCompanion {
         } else if(config.CoopRemember&&text.Contains("明天",StringComparison.Ordinal)&&(text.Contains("帮我",StringComparison.Ordinal)||text.Contains("记得",StringComparison.Ordinal)||text.Contains("先",StringComparison.Ordinal))&&!text.Contains('?')&&!text.Contains('？')) {
             journal?.NotePromise(day,text);LoadPromises(false);
         }
-        var known=journal?.Recall(text,day)??Array.Empty<SidekickMemoryEntry>();
         string file=ModelKeyFile();
         if(!CanCallModel(file)) {
-            if(!config.CoopUseModel)SayToHost(Fallback(order.Action,known));
+            if(!config.CoopUseModel)SayToHost(Fallback(order.Action,journal?.Recall(text,day)??Array.Empty<SidekickMemoryEntry>()));
             return;
         }
         if(chatReply!=null)return;
-        var view=new {
-            goal=FarmhandPrompt.Short(goal,220),
-            advice=order.Action=="advice"?null:FarmhandPrompt.Short(CurrentAdvice(),160),
-            incoming=FarmhandPrompt.Short(text,250),
-            incoming_speaker=speaker,
-            mode=order.Action,
-            map=FarmhandPrompt.Short(Map(),64),
-            host_map=Host()?.currentLocation?.NameOrUniqueName,walking_together=WantsCompany,
-            time=Game1.timeOfDay,
-            stamina=(int)Game1.player.Stamina,
-            free_slots=FreeSlots(),
-            enabled_abilities=perms.EnabledKeys(),
-            job=ActivityLabel(),
-            verified_notes=known,
-            recent_chat=conversation.SkipLast(1).TakeLast(FarmhandPrompt.ConversationTurns).ToArray(),
-            my_recent_replies=recentSelf.ToArray()
+        var view=new Dictionary<string,object?> {
+            ["goal"]=FarmhandPrompt.Short(goal,220),
+            ["advice"]=order.Action=="advice"?null:FarmhandPrompt.Short(CurrentAdvice(),160),
+            ["incoming"]=FarmhandPrompt.Short(text,250),
+            ["incoming_speaker"]=speaker,
+            ["mode"]=order.Action,
+            ["map"]=FarmhandPrompt.Short(Map(),64),
+            ["host_map"]=Host()?.currentLocation?.NameOrUniqueName,["walking_together"]=WantsCompany,
+            ["time"]=Game1.timeOfDay,
+            ["stamina"]=(int)Game1.player.Stamina,
+            ["free_slots"]=FreeSlots(),
+            ["enabled_abilities"]=perms.EnabledKeys(),
+            ["job"]=ActivityLabel(),
+            ["recent_chat"]=conversation.SkipLast(1).TakeLast(FarmhandPrompt.ConversationTurns).ToArray(),
+            ["my_recent_replies"]=recentSelf.ToArray()
         };
-        StartChat(file,view);
+        // Take the local part on the game thread; the model request awaits the remote part.
+        var notes=journal?.RecallAsync(text,day)??Task.FromResult(Array.Empty<SidekickMemoryEntry>());
+        StartChat(file,view,loadNotes:async()=>view["verified_notes"]=await notes.ConfigureAwait(false));
     }
 
     private void RespondToHost(string fact,string? incoming=null) {
@@ -277,10 +298,10 @@ internal sealed partial class FarmhandCompanion {
                 recent_chat=conversation.ToArray(),my_recent_replies=recentSelf.ToArray(),intent="只用 fact 中的事实自然接话。"});
     }
 
-    private void StartChat(string file,object view,bool followUp=false) {
+    private void StartChat(string file,object view,bool followUp=false,Func<Task>? loadNotes=null) {
         replyIsFollowUp=followUp;
         chatCancellation=new();
-        chatReply=FarmhandPlanner.Chat(file,config.Model,profilePrefix,view,guestBudget!,TracePath(),chatCancellation.Token,config.ModelApiMode);
+        chatReply=FarmhandPlanner.Chat(file,config.Model,profilePrefix,view,guestBudget!,TracePath(),chatCancellation.Token,config.ModelApiMode,loadNotes:loadNotes);
     }
 
     private string Tone(string neutral,string cute,string playful,string quiet,string warm) {
@@ -318,6 +339,8 @@ internal sealed partial class FarmhandCompanion {
         var input=conversation[^1].Text;
         bool yesterday=input.Contains("昨天",StringComparison.Ordinal);
         notes=notes.Where(n=>n.SourceGame==null&&(!yesterday||n.Day==day-1)).ToArray();
+        if(yesterday&&previousSummary is {} previous&&previous.Day==day-1&&notes.All(n=>n.Kind!="work_summary"))
+            notes=notes.Append(previous).ToArray();
         if(input.Contains("钓")&&notes.FirstOrDefault(n=>n.Kind=="find"&&n.Text.StartsWith("和你一起钓鱼")) is {} outing)return outing.Text;
         if((input.Contains("干了什么",StringComparison.Ordinal)||input.Contains("忙了什么",StringComparison.Ordinal)||input.Contains("做了什么",StringComparison.Ordinal))&&notes.FirstOrDefault(n=>n.Kind=="work_summary") is {} summary) {
             string did=HumanizeSummary(summary.Text);
@@ -356,6 +379,14 @@ internal sealed partial class FarmhandCompanion {
     }
 
     private void TickConversation() {
+        if(journalLoad is {} load&&load.Task.IsCompleted) {
+            journalLoad=null;
+            try {
+                var (promises,summary)=load.Task.GetAwaiter().GetResult();
+                if(load.Remind)previousSummary=summary;
+                ApplyPromises(promises,load.Remind);
+            } catch(Exception e) {BoundaryLog.Failure("Load farmhand journal",e);}
+        }
         if(greetPending&&session is {} s&&(chatInbox.Count>0||
             config.CoopUseModel&&DateTime.UtcNow>=greetAfter&&ChatPeerAvailable())) {
             greetPending=false;greeted=(s.Farm,s.Host,s.Guest.UniqueMultiplayerID);

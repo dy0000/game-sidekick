@@ -228,8 +228,10 @@ class SidekickMemoryStore:
 
     def recall(self, query: str = "", current_day: int = 1, limit: int = 6, *,
                planning: bool = False) -> list[dict[str, Any]]:
+        limit = max(1, limit)
         q = _clean_text(query, 160).lower()
-        tokens = [t for t in re.split(r"[\s,，。！？、;；:：]+", q) if len(t) >= 1]
+        hybrid = self.provider == "hybrid"
+        tokens = [t for t in re.split(r"[\s,，。！？、;；:：]+", q) if len(t) >= (2 if hybrid else 1)]
         with self._lock:
             snapshot = list(self._entries)
 
@@ -257,21 +259,25 @@ class SidekickMemoryStore:
             age = max(0, int(current_day or 1) - int(e.get("Day") or 1))
             score += max(0.0, 2.0 - age * 0.25)
             hay = f"{e.get('Text', '')} {e.get('Tag', '')}".lower()
+            relevance = 0.0
             if q:
                 if q in hay:
-                    score += 8.0
+                    relevance += 8.0
                 for tok in tokens:
                     if tok in hay:
-                        score += 2.5
+                        relevance += 3.0 if hybrid else 2.5
                 if any(w in q for w in ("昨天", "上次", "干了", "做了")) and kind == "work_summary":
-                    score += 5.0
+                    relevance += 5.0
                 if any(w in q for w in ("偏好", "习惯", "记得", "记住")) and kind == "preference":
-                    score += 4.0
-            score += idx * 0.001
+                    relevance += 4.0
+            if hybrid and relevance < 3:
+                continue
+            score += relevance + idx * 0.001
             scored.append((score, dict(e)))
 
         scored.sort(key=lambda pair: pair[0], reverse=True)
-        return ([item for _, item in scored] + shared)[: max(1, limit)]
+        local = [item for _, item in scored[:limit]]
+        return local + shared[:min(limit - len(local), max(1, limit // 2))]
 
     def all_entries(self) -> list[dict[str, Any]]:
         with self._lock:

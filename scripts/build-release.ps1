@@ -32,6 +32,31 @@ function Write-Launcher([string]$Name, [string]$Content) {
     [IO.File]::WriteAllText((Join-Path $stage $Name), ($Content -replace '\r?\n', $eol) + $eol, $utf8)
 }
 
+function Write-ReleaseZip([string]$Source, [string]$Destination) {
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    if (Test-Path -LiteralPath $Destination) { Remove-Item -LiteralPath $Destination -Force }
+    $archive = [IO.Compression.ZipFile]::Open($Destination, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $roots = Get-ChildItem -LiteralPath $Source
+        $items = foreach ($directory in $roots | Where-Object PSIsContainer) {
+            Get-ChildItem -LiteralPath $directory.FullName -Recurse
+        }
+        foreach ($item in @($items) + @($roots | Where-Object { -not $_.PSIsContainer })) {
+            $name = $item.FullName.Substring($Source.Length + 1).Replace('\', '/')
+            if ($item.PSIsContainer) {
+                # Compress-Archive also emitted directory entries for folders containing only subfolders.
+                if ($item.GetFiles().Count -eq 0) {
+                    $archive.CreateEntry("$name/") | Out-Null
+                }
+            } else {
+                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $item.FullName, $name) | Out-Null
+            }
+        }
+    } finally {
+        $archive.Dispose()
+    }
+}
+
 function Stage-Shared {
     foreach ($file in @(
         "hub/__init__.py", "hub/memory.py", "hub/brain.py", "hub/push_bridge.py",
@@ -73,6 +98,7 @@ python "%~dp0webui\server.py" --game __GAME__ __ARGS__ %*
 exit /b %errorlevel%
 :missing
 echo [错误] 本地控制台需要 Python 3.10 或更新版本。
+pause
 exit /b 1
 '@
     $sh = @'
@@ -93,8 +119,13 @@ exit 1
         Write-Launcher ($entry.Key + ".bat") ($bat.Replace("__GAME__", $Game).Replace("__ARGS__", $entry.Value))
         Write-Launcher ($entry.Key + ".sh") ($sh.Replace("__GAME__", $Game).Replace("__ARGS__", $entry.Value))
     }
-    Write-Launcher "start-memory.bat" ($bat.Replace('webui\server.py" --game __GAME__ __ARGS__', 'memory\server.py"').Replace('本地控制台', '共享记忆服务'))
-    Write-Launcher "start-memory.sh" ($sh.Replace('webui/server.py" --game __GAME__ __ARGS__', 'memory/server.py"').Replace('本地控制台', '共享记忆服务'))
+    $memoryBat = $bat.Replace('webui\server.py" --game __GAME__ __ARGS__', 'memory\server.py"')
+    $memorySh = $sh.Replace('webui/server.py" --game __GAME__ __ARGS__', 'memory/server.py"')
+    if ($memoryBat.Contains('__GAME__') -or $memorySh.Contains('__GAME__') -or $memoryBat -eq $bat -or $memorySh -eq $sh) {
+        throw "Could not substitute the start-memory launch command"
+    }
+    Write-Launcher "start-memory.bat" ($memoryBat.Replace('本地控制台', '共享记忆服务'))
+    Write-Launcher "start-memory.sh" ($memorySh.Replace('本地控制台', '共享记忆服务'))
 }
 
 switch ($Game) {
@@ -176,7 +207,7 @@ exec node "$here/adapters/minecraft/src/cli.js" "$@"
 }
 
 $zipPath = Join-Path $OutputDir "$name.zip"
-Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -Force
+Write-ReleaseZip $stage $zipPath
 Write-Host "Release package ready: $zipPath" -ForegroundColor Green
 
 # Optional: also build all-in-one bundle with unmodified official SMAPI installer (LGPL-3.0)
@@ -204,7 +235,6 @@ remain licensed under the MIT License and are not endorsed by Pathoschild.
 "@
     [System.IO.File]::WriteAllText("$stageFull\smapi\NOTICE-SMAPI.txt", $smapiNotice, $utf8)
     $fullZipPath = Join-Path $OutputDir "GameSidekick-StardewValley-v$version-with-SMAPI.zip"
-    if (Test-Path $fullZipPath) { Remove-Item -Force $fullZipPath }
-    Compress-Archive -Path "$stageFull\*" -DestinationPath $fullZipPath -Force
+    Write-ReleaseZip $stageFull $fullZipPath
     Write-Host "Release package (with SMAPI) ready: $fullZipPath" -ForegroundColor Green
 }

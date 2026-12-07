@@ -45,7 +45,7 @@ async function readBody(req) {
 function validateCommand(body, chat) {
   const string = (key, max) => typeof body[key] === 'string' && body[key].trim() && body[key].length <= max
   if (!string('command_id', 120)) throw new CommandIdRequiredError()
-  if (!string('session_id', Infinity) ||
+  if (((!chat || body.session_id !== undefined) && !string('session_id', Infinity)) ||
       ['peer_id', 'peer_name'].some(key => body[key] !== undefined && typeof body[key] !== 'string')) {
     throw new RequestError(400, 'invalid_command')
   }
@@ -226,7 +226,7 @@ export class CoopBridgeServer {
       this.#finish(receipt, { error })
       return { ok: false, receipt_id, error, rejection_code: error }
     }
-    if (body.session_id !== this.runtime.sessionId) return reject('stale_session')
+    if (body.session_id !== undefined && body.session_id !== this.runtime.sessionId) return reject('stale_session')
     try {
       const target = this.runtime.findPeer(body, { onlineOnly: true })
       if (typeof target === 'string') return reject(target)

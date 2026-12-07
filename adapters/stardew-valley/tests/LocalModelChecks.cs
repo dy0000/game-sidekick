@@ -64,10 +64,15 @@ internal static class LocalModelChecks {
 
         using var sharedClient=new HttpClient(new SharedMemoryHandler());
         var sharedMemory=new HttpSidekickMemory("http://memory.invalid","stardew-valley:farm:host:guest",client:sharedClient,companion:" 小鲸 ");
-        _=sharedMemory.OpenPromises(4);
-        check(SpinWait.SpinUntil(()=>sharedMemory.OpenPromises(4).Any(e=>e.Text=="温室待办"),TimeSpan.FromSeconds(2))&&
-            sharedMemory.OpenPromises(4).All(e=>e.Text=="温室待办"),
-            "OpenPromises ignores a shared open promise returned as a labelled find without a status");
+        var coldPromises=sharedMemory.RecallAsync("待办 约定",4,planning:true);
+        var coldSummary=sharedMemory.RecallAsync("昨天 干了什么",3);
+        check(Task.WaitAll(new Task[]{coldPromises,coldSummary},TimeSpan.FromSeconds(2))&&
+            coldPromises.Result.Any(e=>e.Text=="温室待办")&&
+            coldSummary.Result.Any(e=>e is {Day:3,Kind:"work_summary",Text:"给作物浇了水"}),
+            "cold HTTP RecallAsync returns promises and the previous day's summary");
+        check(sharedMemory.OpenPromises(4).Select(e=>e.Text).SequenceEqual(new[]{"温室待办"})&&
+            sharedMemory.RecentSummaries(3,1).SingleOrDefault()?.Text=="给作物浇了水",
+            "adjacent days stay cached, and OpenPromises ignores memories with a source game");
 
         using var offlineClient=new HttpClient(new UnavailableMemoryHandler());
         var warning=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -101,11 +106,15 @@ internal static class LocalModelChecks {
     private sealed class SharedMemoryHandler : HttpMessageHandler {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken) {
             using var body=JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
-            if(body.RootElement.GetProperty("companion").GetString()!="小鲸"||!body.RootElement.GetProperty("planning").GetBoolean())
+            if(body.RootElement.GetProperty("companion").GetString()!="小鲸")
                 return new(System.Net.HttpStatusCode.BadRequest);
+            if(!body.RootElement.GetProperty("planning").GetBoolean())
+                return new(System.Net.HttpStatusCode.OK){Content=new StringContent(
+                    "{\"entries\":[{\"day\":3,\"kind\":\"work_summary\",\"text\":\"给作物浇了水\"}]}")};
             return new(System.Net.HttpStatusCode.OK){Content=new StringContent(
                 "{\"protocol\":\"memory-provider/v1\",\"entries\":["+
                 "{\"id\":\"1\",\"day\":4,\"kind\":\"promise\",\"text\":\"温室待办\",\"entity\":null,\"status\":\"open\"},"+
+                "{\"id\":\"3\",\"day\":4,\"kind\":\"promise\",\"text\":\"异世界待办\",\"status\":\"open\",\"source_game\":\"minecraft\"},"+
                 "{\"id\":\"2\",\"day\":4,\"kind\":\"find\",\"text\":\"【饥荒联机版·还没兑现的约定·刚才】收集木材\",\"entity\":null,\"status\":null,\"source_game\":\"dont-starve-together\"}]}")};
         }
     }

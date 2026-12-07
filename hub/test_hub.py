@@ -191,6 +191,14 @@ class HubAndDstAdapterTest(unittest.TestCase):
         self.assertEqual(detached.recall("oak", current_day=10)[0]["Text"], "Found an oak grove")
         minecraft("detached")
 
+    def test_hybrid_recall_leaves_room_for_relevant_shared_memory(self) -> None:
+        book = SidekickMemoryStore(self.root / "hybrid.json", provider="hybrid")
+        for i in range(6):
+            book.note(1, "find", f"Gathered berries at camp {i}")
+        shared = {"Kind": "find", "Day": 1, "Text": "【我的世界】Found an oak grove", "SourceGame": "minecraft"}
+        with patch.object(book, "_remote_recall", return_value=[shared]):
+            self.assertEqual(book.recall("oak", limit=6), [shared])
+
     def test_shared_model_urls(self) -> None:
         cases = json.loads((REPO_ROOT / "protocol/fixtures/model-url-cases.json").read_text(encoding="utf-8"))
         for case in cases:
@@ -418,6 +426,17 @@ class HubAndDstAdapterTest(unittest.TestCase):
         self.assertEqual(receipt["session_id"], sync["session_id"])
         bridge.handle_game_sync({**sync, "acks": [{"order_id": receipt["order_id"], "accepted": True}]})
         self.assertEqual(bridge.chat(request), bridge.receipt(receipt["command_id"]))
+
+    def test_rejected_order_ack_without_reason_has_rejection_code(self) -> None:
+        bridge = PushAdapterBridge(profile=dst, version=dst.installed_version, data_dir=self.root,
+                                   config_loader=lambda: ({}, {}))
+        self.addCleanup(bridge.close)
+        sync = {"session_id": "dst-session", "peers": [{"actor_id": "partner", "name": "小麦"}]}
+        bridge.handle_game_sync(sync)
+        receipt = bridge.chat({"command_id": "rejected-chat", "peer_id": "partner", "text": "你好"})
+        bridge.handle_game_sync({**sync, "acks": [{"order_id": receipt["order_id"], "accepted": False}]})
+        rejected = bridge.receipt(receipt["command_id"])
+        self.assertEqual((rejected["command_status"], rejected["rejection_code"]), ("rejected", "order_rejected"))
 
     def test_dst_sync_webui_and_sdk_full_roundtrip(self) -> None:
         together_dir = self.root / "Together"

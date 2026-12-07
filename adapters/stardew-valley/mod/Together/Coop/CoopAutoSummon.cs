@@ -335,7 +335,7 @@ internal sealed class CoopAutoSummon {
                 }
                 if(!string.IsNullOrEmpty(hid))player.hat.Value=ItemRegistry.Create<StardewValley.Objects.Hat>(hid);
             }
-        } catch(Exception boundaryError) when(boundaryError is Microsoft.Xna.Framework.Content.ContentLoadException or InvalidOperationException or ArgumentException){BoundaryLog.Failure("Apply partner clothing",boundaryError); }
+        } catch(Exception e){BoundaryLog.Failure("Apply partner clothing",e); }
     }
 
     private void TickWaitWorld() {

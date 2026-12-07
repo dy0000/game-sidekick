@@ -789,7 +789,8 @@ class BackgroundVoiceDaemon:
                 if not self._connected:
                     self._stop.wait(2.5)
                     continue
-            except (OSError, HTTPException, json.JSONDecodeError, UnicodeError) as e:
+            except Exception as e:
+                LOG.exception("Voice event polling failed")
                 self._last_error = str(e)[:160]
             self._stop.wait(1.2)
 
@@ -827,8 +828,9 @@ class BackgroundVoiceDaemon:
 
     def _finish_hotkey_recording(self) -> None:
         self._listening = False
-        tmp_wav = Path(tempfile.gettempdir()) / f"gs_hk_{uuid.uuid4().hex[:10]}.wav"
+        tmp_wav = None
         try:
+            tmp_wav = Path(tempfile.gettempdir()) / f"gs_hk_{uuid.uuid4().hex[:10]}.wav"
             saved = self._mic.stop_and_save(tmp_wav)
             _beep(620, 65)
             if not saved:
@@ -849,12 +851,14 @@ class BackgroundVoiceDaemon:
             self._command_count += 1
             self._last_error = ""
             _beep(1040, 75)
-        except VOICE_IO_ERRORS as e:
+        except Exception as e:
+            LOG.exception("Finishing hotkey recording failed")
             self._last_error = str(e)[:180]
             _beep(330, 120)
         finally:
             try:
-                tmp_wav.unlink(missing_ok=True)
+                if tmp_wav is not None:
+                    tmp_wav.unlink(missing_ok=True)
             except OSError as exc:
                 LOG.warning("Cannot remove temporary audio file: %s", exc)
 

@@ -208,10 +208,15 @@ class WebUITest(unittest.TestCase):
         })
 
     def test_settings_masking_and_secret_preservation(self) -> None:
+        with self.assertRaises(urllib.error.HTTPError) as missing:
+            self.req("POST", "/api/settings", {"config": {"CoopMemoryProvider": "hybrid"}})
+        self.assertEqual(missing.exception.code, 400)
+        self.assertIn("CoopMemoryEndpoint", json.load(missing.exception)["error"])
         _, saved = self.req("POST", "/api/settings", {
             "base_url": "https://api.deepseek.com",
             "api_key": "sk-supersecret1234567890",
-            "config": {"Model": "deepseek-flash", "CoopPersona": "钓鱼搭子", "CoopMemoryProvider": "hybrid"},
+            "config": {"Model": "deepseek-flash", "CoopPersona": "钓鱼搭子", "CoopMemoryProvider": "hybrid",
+                       "CoopMemoryEndpoint": "http://127.0.0.1:6191"},
         })
         self.assertTrue(saved["ok"])
         self.assertTrue(saved["api_key_set"])
@@ -228,7 +233,10 @@ class WebUITest(unittest.TestCase):
         env_text = (self.together_dir / ".env").read_text(encoding="utf-8")
         self.assertIn("sk-supersecret1234567890", env_text)
 
-        # Explicit clear_api_key removes stored key cleanly (e.g. switching to local Ollama)
+        _, moved = self.req("POST", "/api/settings", {"base_url": "https://example.com"})
+        self.assertFalse(moved["api_key_set"])
+        self.req("POST", "/api/settings", {"api_key": "sk-supersecret1234567890"})
+        # Explicit clear_api_key still removes the key without changing the endpoint.
         _, cleared = self.req("POST", "/api/settings", {"clear_api_key": True})
         self.assertFalse(cleared["api_key_set"])
         self.assertEqual(cleared["api_key_masked"], "")
@@ -301,6 +309,10 @@ class WebUITest(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self.req("POST", "/api/settings", {"config": {}}, origin="https://evil.example.com")
         self.assertEqual(ctx.exception.code, 403)
+        with self.assertRaises(urllib.error.HTTPError) as loopback_origin:
+            self.req("POST", "/api/settings", {}, origin=f"http://127.0.0.1:{self.port - 1}")
+        self.assertEqual(loopback_origin.exception.code, 403)
+        self.assertEqual(self.req("POST", "/api/settings", {}, origin=f"http://127.0.0.1:{self.port}")[0], 200)
         with self.assertRaises(urllib.error.HTTPError) as ctx2:
             self.req("GET", "/api/settings", host="evil.rebind.test:6199")
         self.assertEqual(ctx2.exception.code, 403)
@@ -462,6 +474,7 @@ class WebUITest(unittest.TestCase):
     def test_voice_tts_and_stt_proxies(self) -> None:
         import base64
         seen: list[str] = []
+        auth: list[str | None] = []
 
         class MockVoiceServer(BaseHTTPRequestHandler):
             def log_message(self, fmt, *args):
@@ -469,6 +482,7 @@ class WebUITest(unittest.TestCase):
 
             def do_POST(self):
                 seen.append(self.path)
+                auth.append(self.headers.get("Authorization"))
                 raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
                 if self.path.endswith("/audio/speech"):
                     out = b"ID3MOCKMP3DATA"
@@ -495,6 +509,12 @@ class WebUITest(unittest.TestCase):
         t = threading.Thread(target=srv.serve_forever, daemon=True)
         t.start()
         try:
+            base_url = f"http://127.0.0.1:{port}/v1"
+            self.req("POST", "/api/voice", {
+                "tts_api_key": "tts-test", "stt_api_key": "stt-test",
+                "voice": {"tts_provider": "openai", "stt_provider": "openai",
+                          "tts_base_url": base_url + "/", "stt_base_url": base_url},
+            })
             # OpenAI /audio/speech proxy
             r_tts = urllib.request.Request(
                 f"http://127.0.0.1:{self.port}/api/voice/tts",
@@ -535,6 +555,7 @@ class WebUITest(unittest.TestCase):
             self.assertTrue(stt["ok"])
             self.assertEqual(stt["text"], "先去浇水再去钓鱼")
             self.assertEqual(seen, ["/v1/audio/speech", "/tts", "/v1/audio/transcriptions"])
+            self.assertEqual(auth, ["Bearer tts-test", None, "Bearer stt-test"])
         finally:
             srv.shutdown()
             srv.server_close()

@@ -15,6 +15,7 @@ import os
 import re
 import secrets
 import sqlite3
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,6 +32,13 @@ GAME_LABELS = {
     "dont-starve-together": ("饥荒联机版", "另一个世界"),
     "minecraft": ("我的世界", "另一个世界"),
 }
+PROMISE_LABELS = {"open": "还没兑现的约定", "done": "已兑现的约定", "expired": "过期的约定"}
+
+
+def world_key(ns: str) -> tuple[str, str]:
+    # Stardew's Farm and host uniqueIDForThisGame are the same save ID.
+    game, _, rest = ns.partition(":")
+    return game, rest.partition(":")[0]
 
 
 def extract_terms(query: str) -> list[str]:
@@ -152,17 +160,28 @@ class SidekickMemoryStore:
                     return True
             return False
 
+    def _shared_namespaces(self, ns: str, companion: str | None) -> list[str]:
+        if not companion:
+            return []
+        world = world_key(ns)
+        rows = self._conn.execute(
+            "SELECT ns FROM sidekick_namespaces "
+            "WHERE companion=(SELECT companion FROM sidekick_namespaces WHERE ns=? AND companion=?)",
+            (ns, companion),
+        )
+        return [row["ns"] for row in rows if world_key(row["ns"]) != world]
+
     def forget(self, ns: str, keyword: str, *, companion: str | None = None) -> int:
         kw = keyword.strip()
-        like = f"%{kw}%"
+        if not ns or len(kw) < 2:
+            return 0
+        like = "%" + kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         with self._lock, self._conn:
             self._set_companion(ns, companion)
-            if not ns or not kw:
-                return 0
-            cur = self._conn.execute(
-                "DELETE FROM sidekick_memories WHERE (ns=? OR ns IN "
-                "(SELECT ns FROM sidekick_namespaces WHERE companion=?)) AND (text LIKE ? OR COALESCE(entity,'') LIKE ?)",
-                (ns, companion, like, like),
+            cur = self._conn.executemany(
+                "DELETE FROM sidekick_memories WHERE ns=? AND "
+                "(text LIKE ? ESCAPE '\\' OR COALESCE(entity,'') LIKE ? ESCAPE '\\')",
+                [(key, like, like) for key in (ns, *self._shared_namespaces(ns, companion))],
             )
             return cur.rowcount
 
@@ -231,11 +250,13 @@ class SidekickMemoryStore:
     def _recall_shared(self, ns: str, companion: str, terms: list[str], query: str, day: int, planning: bool,
                        slots: int, seen: set[str]) -> list[dict[str, Any]]:
         with self._lock:
+            namespaces = self._shared_namespaces(ns, companion)
+            if not namespaces:
+                return []
+            placeholders = ",".join("?" for _ in namespaces)
             rows = self._conn.execute(
-                "SELECT m.* FROM sidekick_memories m JOIN sidekick_namespaces n ON n.ns=m.ns "
-                "WHERE n.companion=(SELECT companion FROM sidekick_namespaces WHERE ns=? AND companion=?) "
-                "AND m.ns<>? AND (?=0 OR m.kind='preference')",
-                (ns, companion, ns, planning),
+                f"SELECT * FROM sidekick_memories WHERE ns IN ({placeholders}) AND (?=0 OR kind='preference')",
+                (*namespaces, planning),
             ).fetchall()
         scored = []
         for row in rows:
@@ -264,8 +285,8 @@ class SidekickMemoryStore:
             if source_game == game:
                 parts.append(other_world)
             kind, status = row["kind"], row["status"]
-            if kind == "promise" and (status or "open") == "open":
-                parts.append("还没兑现的约定")
+            if kind == "promise":
+                parts.append(PROMISE_LABELS.get(status, PROMISE_LABELS["open"]))
                 kind, status = "find", None
             elif kind == "find":
                 parts.append("那边的发现")
@@ -382,21 +403,24 @@ def main() -> None:
     db, token = args.db, args.token
     if db is None or token is None:
         directory = Path.home() / ".game-sidekick" / "shared-memory"
-        directory.mkdir(parents=True, exist_ok=True)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         if db is None:
             db = directory / "memory.db"
         if token is None:
             token_file = directory / "token.txt"
             try:
-                fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            except FileExistsError:
                 token = token_file.read_text(encoding="utf-8").strip()
                 if not token:
                     parser.error(f"Empty token file: {token_file}")
-            else:
+            except FileNotFoundError:
                 token = secrets.token_urlsafe(32)
-                with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                    stream.write(token + "\n")
+                fd, tmp = tempfile.mkstemp(dir=directory)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                        stream.write(token + "\n")
+                    os.replace(tmp, token_file)
+                finally:
+                    Path(tmp).unlink(missing_ok=True)
             print(f"Token file: {token_file}", flush=True)
     srv, store = create_server(args.host, args.port, db, token or None)
     print(f"memory-provider/v1 listening on http://{args.host}:{srv.server_address[1]} (db={db})", flush=True)

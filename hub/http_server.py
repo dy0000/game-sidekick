@@ -106,8 +106,13 @@ class LocalHandler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if not origin:
             return True
-        parsed = urllib.parse.urlparse(origin)
-        return (parsed.hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
+        try:
+            parsed = urllib.parse.urlsplit(origin)
+            return (parsed.scheme == "http" and parsed.port == self.server.server_address[1]
+                    and parsed.netloc.lower() == (self.headers.get("Host") or "").strip().lower()
+                    and not (parsed.path or parsed.query or parsed.fragment))
+        except ValueError:
+            return False
 
     def _read_json(self, max_bytes: int = 65536) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0"))

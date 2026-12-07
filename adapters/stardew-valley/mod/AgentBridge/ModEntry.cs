@@ -170,13 +170,19 @@ public sealed partial class ModEntry : Mod {
                 var result = await request.Result.Task;
                 await Reply(ctx, result.Status, result.Body);
             }
-        } catch (Exception ex) when (ex is HttpListenerException or IOException or ObjectDisposedException or OperationCanceledException) {
+        } catch (Exception ex) {
             Monitor.LogOnce("AgentBridge HTTP request failed: " + ex.GetType().Name, LogLevel.Warn);
             try { await Reply(ctx, 500, "{\"error\":\"request_failed\"}"); }
-            catch (Exception replyError) when (replyError is HttpListenerException or IOException or InvalidOperationException) {
+            catch (Exception replyError) {
                 Monitor.LogOnce("AgentBridge HTTP error reply failed: " + replyError.GetType().Name, LogLevel.Warn);
             }
-        } finally { if (counted) Interlocked.Decrement(ref count); ctx.Response.Close(); }
+        } finally {
+            if (counted) Interlocked.Decrement(ref count);
+            try { ctx.Response.Close(); }
+            catch (Exception closeError) {
+                Monitor.LogOnce("AgentBridge HTTP response close failed: " + closeError.GetType().Name, LogLevel.Warn);
+            }
+        }
     }
 
     private static async Task Reply(HttpListenerContext ctx, int status, string body) {

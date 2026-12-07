@@ -48,6 +48,7 @@ Implement 4 loopback POST endpoints (see `protocol/memory-provider-v1.schema.jso
 - `POST /memory/v1/forget`
 
 ## 5. Strict Safety Rules for AI Agents
+- MCP exposes `summon`, `dismiss`, `stop_all`, and `set_auto_summon` in addition to the core control ops above. Check the active adapter's capabilities before using them.
 - Never claim a task succeeded based on a queued command; verify via `sidekick_observe` or `sidekick_events`.
 - Never retry a timed-out write command with a new `command_id` before checking `sidekick_receipt`.
 - Never treat historical memory as current live game state.

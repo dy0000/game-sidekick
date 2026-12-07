@@ -2,11 +2,21 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
+export function validateMemoryConfig({ provider, endpoint }) {
+  if (!['local_json', 'http', 'hybrid', 'none'].includes(provider)) {
+    throw new TypeError('CoopMemoryProvider must be local_json, http, hybrid, or none')
+  }
+  if (['http', 'hybrid'].includes(provider) && (typeof endpoint !== 'string' || !endpoint.trim())) {
+    throw new TypeError(`CoopMemoryEndpoint is required for CoopMemoryProvider=${provider}`)
+  }
+}
+
 export class MemoryStore {
   #retryAt = 0
 
   constructor({ file, endpoint, token, tokenPath, provider = endpoint ? 'hybrid' : 'local_json',
     namespace = 'minecraft', companion = '', cooldownMs = 15_000 } = {}) {
+    validateMemoryConfig({ provider, endpoint })
     this.provider = provider
     this.file = ['local_json', 'hybrid'].includes(provider) ? file : undefined
     if (endpoint && ['http', 'hybrid'].includes(provider)) {
@@ -85,7 +95,8 @@ export class MemoryStore {
     const entries = new Map(local.map(note => [note.content, note]))
     for (const entry of remote?.entries ?? []) {
       if (typeof entry?.text !== 'string' || entries.has(entry.text) || (planning && entry.status === 'done')) continue
-      entries.set(entry.text, { id: entry.id, kind: entry.kind, content: entry.text, resolved: entry.status === 'done' })
+      entries.set(entry.text, { id: entry.id, kind: entry.kind, content: entry.text, resolved: entry.status === 'done',
+        day: entry.day, ...(entry.source_game && { source_game: entry.source_game }) })
     }
     return [...entries.values()].slice(0, limit)
   }

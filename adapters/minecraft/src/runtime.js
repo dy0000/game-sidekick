@@ -8,7 +8,7 @@ import { CoopBridgeServer, GAME_ID, PROTOCOL } from './bridge.js'
 import { buildOfflineBanter } from './planning.js'
 import { buildToolCatalog, ClaimTable, MC_PERMISSION_SPECS } from './permissions.js'
 import { CHAT_NAMES, parseChatCommand, parseOrder } from './commands.js'
-import { MemoryStore } from './memory.js'
+import { MemoryStore, validateMemoryConfig } from './memory.js'
 import { LlmClient } from './llm.js'
 
 const HOME_DIR = join(homedir(), '.game-sidekick')
@@ -73,6 +73,7 @@ export function loadConfig(options = {}) {
     companion: saved.CoopSharedMemory === true ? saved.CoopPersona || '' : '',
     ...config.memory,
   }
+  validateMemoryConfig(config.memory)
   return config
 }
 

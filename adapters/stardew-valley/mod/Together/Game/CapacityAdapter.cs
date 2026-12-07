@@ -33,7 +33,7 @@ internal sealed class CapacityAdapter {
     private bool Compatible(Item a,Item b) {
         NativeComparisons++;
         try{return a.maximumStackSize()>1&&b.maximumStackSize()>1&&a.canStackWith(b)&&b.canStackWith(a);}
-        catch(Exception e) when(e is InvalidOperationException or ArgumentException){BoundaryLog.Failure("Compare native item stacks",e);return false;}
+        catch(Exception){return false;}
     }
     public StackKey Key(Item item)=>keys[item];
     public int Limit(Item item)=>limits[item];

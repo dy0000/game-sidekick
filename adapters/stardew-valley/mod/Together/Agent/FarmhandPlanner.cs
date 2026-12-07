@@ -72,13 +72,14 @@ internal static class FarmhandPlanner {
         }
     });
 
-    internal static Task<Reply> Chat(string keyFile,string model,string prefix,object observation,ModelRequestBudget budget,string? tracePath,CancellationToken cancellation,string? apiMode=null,string rules=ChatRules)=>Task.Run(async ()=>{
+    internal static Task<Reply> Chat(string keyFile,string model,string prefix,object observation,ModelRequestBudget budget,string? tracePath,CancellationToken cancellation,string? apiMode=null,string rules=ChatRules,Func<Task>? loadNotes=null)=>Task.Run(async ()=>{
         try {
             string mode=LocalModelEndpoint.NormalizeApiMode(apiMode);
             string endpoint=LocalModelEndpoint.EndpointUrl(keyFile,mode);
             bool loopback=Uri.TryCreate(endpoint,UriKind.Absolute,out var epUri)&&epUri.IsLoopback;
             string? key=ReadApiKey(keyFile);
             if(string.IsNullOrWhiteSpace(key)&&!loopback)return new Reply(null,Error:"missing_api_key");
+            if(loadNotes!=null)await loadNotes().WaitAsync(cancellation).ConfigureAwait(false);
             Dictionary<string,object> payload;
             if(mode=="responses") {
                 payload=BuildResponsesPayload(model,rules,prefix,observation,null,160);

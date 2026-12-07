@@ -229,8 +229,8 @@ class PushAdapterBridge:
                 if pending:
                     rec, _ = pending
                     rec["command_status"] = "committed" if accepted else "rejected"
-                    if not accepted and reason:
-                        rec["rejection_code"] = reason
+                    if not accepted:
+                        rec["rejection_code"] = reason or "order_rejected"
                     rec["detail"] = detail
                 self._push_event_locked(
                     "order_ack",
