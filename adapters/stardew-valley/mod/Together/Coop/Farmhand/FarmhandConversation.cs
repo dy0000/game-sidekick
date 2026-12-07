@@ -45,7 +45,8 @@ internal sealed partial class FarmhandCompanion {
             :Path.Combine(helper.DirectoryPath,"data","farmhand",$"{binding.Farm}-{binding.Host}-{binding.Guest.UniqueMultiplayerID}.json");
         string ns=$"stardew-valley:{binding.Farm}:{binding.Host}:{binding.Guest.UniqueMultiplayerID}";
         string provider=!config.CoopRemember?"none":challenge?"local_json":config.CoopMemoryProvider;
-        journal=SidekickMemoryFactory.Create(provider,path,ns,config.CoopMemoryEndpoint,config.CoopMemoryTokenFile,message=>monitor.Log(message,StardewModdingAPI.LogLevel.Warn));
+        journal=SidekickMemoryFactory.Create(provider,path,ns,config.CoopMemoryEndpoint,config.CoopMemoryTokenFile,
+            message=>monitor.Log(message,StardewModdingAPI.LogLevel.Warn),config.CoopSharedMemory?config.CoopPersona:null);
         LoadPromises();
     }
 
@@ -316,7 +317,7 @@ internal sealed partial class FarmhandCompanion {
             :Tone("收到，我会往这个方向安排的。","好呀，我记住这个方向啦喵~","行，记心里了，看情况我就这么干。","嗯，我会照着这个方向来。","收到啦，我会照着你喜欢的节奏来~");
         var input=conversation[^1].Text;
         bool yesterday=input.Contains("昨天",StringComparison.Ordinal);
-        if(yesterday)notes=notes.Where(n=>n.Day==day-1).ToArray();
+        notes=notes.Where(n=>n.SourceGame==null&&(!yesterday||n.Day==day-1)).ToArray();
         if(input.Contains("钓")&&notes.FirstOrDefault(n=>n.Kind=="find"&&n.Text.StartsWith("和你一起钓鱼")) is {} outing)return outing.Text;
         if((input.Contains("干了什么",StringComparison.Ordinal)||input.Contains("忙了什么",StringComparison.Ordinal)||input.Contains("做了什么",StringComparison.Ordinal))&&notes.FirstOrDefault(n=>n.Kind=="work_summary") is {} summary) {
             string did=HumanizeSummary(summary.Text);

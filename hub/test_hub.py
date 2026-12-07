@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -90,7 +92,8 @@ class HubAndDstAdapterTest(unittest.TestCase):
 
         cases = json.loads((REPO_ROOT / "protocol/fixtures/memory-provider-cases.json").read_text(encoding="utf-8"))
         example = SidekickMemoryStore(self.root / "provider-example.json", provider="http",
-                                      endpoint=cfg["CoopMemoryEndpoint"], token=token, namespace=cases[0]["request"]["ns"])
+                                      endpoint=cfg["CoopMemoryEndpoint"], token=token, namespace=cases[0]["request"]["ns"],
+                                      companion=cases[0]["request"]["companion"])
         for case in cases:
             op, req, expected = case["op"], case["request"], case["response"]
             if op == "note":
@@ -127,6 +130,66 @@ class HubAndDstAdapterTest(unittest.TestCase):
             disabled = bridge._peer_book_locked("mai")
         self.assertIsNone(disabled.note(2, "preference", "Keep no notes"))
         self.assertEqual(disabled.recall("flint", current_day=2), [])
+
+    def test_dst_and_minecraft_share_with_the_same_opted_in_persona(self) -> None:
+        spec = importlib.util.spec_from_file_location("memory_provider", REPO_ROOT / "examples/memory-provider-python/server.py")
+        provider = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(provider)
+        token = "test-shared-memory-token"
+        server, store = provider.create_server("127.0.0.1", 0, self.root / "shared.db", token)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(store.close)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        token_path = "~/.game-sidekick/shared-memory/token.txt"
+        token_file = self.root / token_path[2:]
+        token_file.parent.mkdir(parents=True)
+        token_file.write_text(token, encoding="utf-8")
+        env = {**os.environ, "HOME": str(self.root), "USERPROFILE": str(self.root)}
+        cfg = {"CoopMemoryProvider": "http", "CoopSharedMemory": True, "CoopPersona": " 小鲸 ",
+               "CoopMemoryTokenFile": token_path, "CoopMemoryEndpoint": f"http://127.0.0.1:{server.server_address[1]}"}
+        bridge = PushAdapterBridge(profile=dst, version=dst.installed_version,
+                                   data_dir=self.root / "dst" / "data", config_loader=lambda: (cfg, {}))
+        self.addCleanup(bridge.close)
+
+        def dst_book():
+            with patch.dict(os.environ, env):
+                bridge.handle_game_sync({"world_id": "forest"})
+                with bridge._lock:
+                    return bridge._peer_book_locked("peer")
+
+        self.assertIsNotNone(dst_book().note(10, "find", "Found an oak grove"))
+        mc_dir = self.root / "minecraft"
+        mc_dir.mkdir()
+        (mc_dir / "config.json").write_text(json.dumps({**cfg, "CoopPersona": "小鲸"}), encoding="utf-8")
+        script = """
+            import assert from 'node:assert/strict'
+            import { MemoryStore } from './adapters/minecraft/src/memory.js'
+            import { loadConfig } from './adapters/minecraft/src/runtime.js'
+            const memory = new MemoryStore(loadConfig({ configDir: process.argv[1] }).memory)
+            if (process.argv[2] === 'joined') {
+              const [note] = await memory.recall('oak')
+              assert.match(note.content, /^【饥荒联机版·那边的发现·刚才】Found an oak grove$/)
+              assert.ok(await memory.note('Found a quartz vein', { kind: 'find', day: 99 }))
+            } else {
+              assert.deepEqual(await memory.recall('oak'), [])
+              assert.equal((await memory.recall('quartz', { day: 99 }))[0].content, 'Found a quartz vein')
+            }
+        """
+
+        def minecraft(phase):
+            result = subprocess.run(["node", "--input-type=module", "-e", script, str(mc_dir), phase],
+                                    cwd=REPO_ROOT, env=env, capture_output=True, text=True, encoding="utf-8", timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        minecraft("joined")
+        self.assertEqual(dst_book().recall("quartz")[0]["Text"], "【我的世界·那边的发现·刚才】Found a quartz vein")
+        cfg["CoopSharedMemory"] = False
+        detached = dst_book()
+        self.assertEqual(detached.recall("quartz"), [])
+        self.assertEqual(detached.recall("oak", current_day=10)[0]["Text"], "Found an oak grove")
+        minecraft("detached")
 
     def test_shared_model_urls(self) -> None:
         cases = json.loads((REPO_ROOT / "protocol/fixtures/model-url-cases.json").read_text(encoding="utf-8"))

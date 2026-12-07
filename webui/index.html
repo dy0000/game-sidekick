@@ -261,6 +261,10 @@
             <label class="switch"><input type="checkbox" id="cfgRemember" /><i></i></label>
           </div>
         </div>
+        <div class="switch-row" style="margin-bottom:16px;">
+          <div><b id="sharedMemoryLabel">这个人格的游玩记忆在所有游戏共享</b><span>其他游戏也要使用相同的人格名称，并分别开启此开关。仅混合模式和外部服务支持共享；本地记忆或关闭模式不共享。</span></div>
+          <label class="switch"><input type="checkbox" id="cfgSharedMemory" aria-labelledby="sharedMemoryLabel" /><i></i></label>
+        </div>
         <select id="cfgMemProvider" class="sr-only" tabindex="-1" aria-hidden="true">
           <option value="local_json" data-desc="内置本地 JSON，零依赖默认">本地记忆</option>
           <option value="hybrid" data-desc="本地落盘 + 外部服务同步（推荐外接）">混合模式</option>
@@ -277,7 +281,7 @@
           <span class="spacer"></span>
           <button class="btn primary" id="btnSavePersona">保存人格与记忆</button>
         </div>
-        <div class="status-box" id="memTestOut" style="display:none;"></div>
+        <div class="status-box" id="memTestOut" role="status" style="display:none;"></div>
       </div>
 
       <div class="card">

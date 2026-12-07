@@ -5,6 +5,10 @@
   "description": "Language-agnostic loopback HTTP protocol allowing any external memory backend (SQLite+FTS5, Mem0, Qdrant, Chroma, custom live-studio DB, or chatbot memory) to plug into any Game Sidekick adapter.",
   "type": "object",
   "$defs": {
+    "Companion": {
+      "type": "string", "maxLength": 80,
+      "description": "Opt-in persona name (trimmed). The latest request sets the namespace's companion; omission or an empty name detaches it. Only namespaces in Stardew Valley, Don't Starve Together and Minecraft with the same non-empty companion share memory."
+    },
     "MemoryKind": {
       "type": "string",
       "enum": ["preference", "promise", "find", "work_summary"]
@@ -14,11 +18,15 @@
       "required": ["day", "kind", "text"],
       "properties": {
         "id": { "type": "string" },
-        "day": { "type": "integer" },
+        "day": { "type": "integer", "description": "Local game day. For entries with source_game this is the request day as a placeholder; use the source text label for age." },
         "kind": { "$ref": "#/$defs/MemoryKind" },
         "text": { "type": "string", "minLength": 1, "maxLength": 400 },
         "entity": { "type": ["string", "null"] },
-        "status": { "type": ["string", "null"], "enum": ["open", "done", "expired", null] }
+        "status": { "type": ["string", "null"], "enum": ["open", "done", "expired", null] },
+        "source_game": {
+          "enum": ["stardew-valley", "dont-starve-together", "minecraft"],
+          "description": "Present only for another namespace, including a different save/world in the same game. Text includes a Chinese source and real age label; entity is suppressed. Shared open promises are returned as find with null status."
+        }
       }
     },
     "NoteRequest": {
@@ -26,6 +34,7 @@
       "required": ["ns", "day", "kind", "text"],
       "properties": {
         "ns": { "type": "string", "minLength": 1, "maxLength": 160, "description": "Isolation namespace, e.g. game:save:host:actor" },
+        "companion": { "$ref": "#/$defs/Companion" },
         "day": { "type": "integer" },
         "kind": { "$ref": "#/$defs/MemoryKind" },
         "text": { "type": "string", "minLength": 1, "maxLength": 400 },
@@ -38,9 +47,10 @@
       "required": ["ns", "query", "day"],
       "properties": {
         "ns": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "companion": { "$ref": "#/$defs/Companion" },
         "query": { "type": "string", "maxLength": 400 },
         "day": { "type": "integer" },
-        "planning": { "type": "boolean", "default": false },
+        "planning": { "type": "boolean", "default": false, "description": "Action planning can only receive preferences from other namespaces." },
         "limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 5 }
       }
     },
@@ -49,14 +59,16 @@
       "required": ["protocol", "entries"],
       "properties": {
         "protocol": { "const": "memory-provider/v1" },
-        "entries": { "type": "array", "items": { "$ref": "#/$defs/MemoryEntry" } }
+        "entries": { "type": "array", "items": { "$ref": "#/$defs/MemoryEntry" }, "description": "Local matches keep their rank and fill first. Other namespaces with the same companion can fill up to max(1, floor(limit/2)) remaining slots, require a query term match except for preferences, and are deduplicated by normalized text with local copies preferred." }
       }
     },
     "ResolveRequest": {
       "type": "object",
+      "description": "Resolve a promise in the requesting namespace only.",
       "required": ["ns"],
       "properties": {
         "ns": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "companion": { "$ref": "#/$defs/Companion" },
         "day": { "type": "integer" },
         "match": { "type": "string" },
         "keywords": { "type": "array", "items": { "type": "string" } },
@@ -65,10 +77,21 @@
     },
     "ForgetRequest": {
       "type": "object",
+      "description": "Delete matching entries in the requesting namespace and all namespaces currently sharing its companion, when supplied.",
       "required": ["ns", "keyword"],
       "properties": {
         "ns": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "companion": { "$ref": "#/$defs/Companion" },
         "keyword": { "type": "string", "minLength": 1, "maxLength": 120 }
+      }
+    },
+    "ForgetResponse": {
+      "type": "object",
+      "required": ["protocol", "ok", "removed"],
+      "properties": {
+        "protocol": { "const": "memory-provider/v1" },
+        "ok": { "type": "boolean", "description": "True if at least one entry was removed." },
+        "removed": { "type": "integer", "minimum": 0, "description": "Total removed across all affected namespaces in this provider." }
       }
     }
   }

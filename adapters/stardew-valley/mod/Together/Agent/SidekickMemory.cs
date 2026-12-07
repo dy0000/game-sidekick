@@ -4,7 +4,10 @@ using System.Text.Json;
 
 namespace Together;
 
-public sealed record SidekickMemoryEntry(int Day,string Kind,string Text,string? Entity=null,string? Status=null);
+public sealed record SidekickMemoryEntry(int Day,string Kind,string Text,string? Entity=null,string? Status=null) {
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceGame {get;init;}
+}
 
 /// <summary>
 /// Pluggable memory contract for co-op AI sidekicks.
@@ -49,6 +52,7 @@ public sealed class HttpSidekickMemory : ISidekickMemory {
     private readonly string baseUrl;
     private readonly string namespaceKey;
     private readonly string? token;
+    private readonly string? companion;
     private readonly HttpClient client;
     private readonly Action<string>? warn;
     private readonly object recallGate=new();
@@ -66,10 +70,11 @@ public sealed class HttpSidekickMemory : ISidekickMemory {
     public bool Durable {get;}
     public bool InCooldown=>DateTime.UtcNow.Ticks<Interlocked.Read(ref cooldownUntilUtcTicks);
 
-    public HttpSidekickMemory(string endpoint,string namespaceKey,string? token=null,Action<string>? warn=null,HttpClient? client=null) {
+    public HttpSidekickMemory(string endpoint,string namespaceKey,string? token=null,Action<string>? warn=null,HttpClient? client=null,string? companion=null) {
         this.baseUrl=endpoint.Trim().TrimEnd('/');
         this.namespaceKey=namespaceKey;
         this.token=string.IsNullOrWhiteSpace(token)?null:token.Trim();
+        this.companion=string.IsNullOrWhiteSpace(companion)?null:string.Concat(companion.Trim().EnumerateRunes().Take(80).Select(r=>r.ToString()));
         this.client=client??DefaultClient;
         this.warn=warn;
         Durable=Uri.TryCreate(baseUrl,UriKind.Absolute,out var u)&&u.Scheme is "http" or "https";
@@ -77,6 +82,8 @@ public sealed class HttpSidekickMemory : ISidekickMemory {
 
     public bool Note(int day,string kind,string text,string? entity=null,string? status=null) {
         if(!Durable)return false;
+        // The host keeps a separate local milestone bucket; v1 treats those events as finds.
+        if(kind=="milestone")kind="find";
         return QueueWrite("/memory/v1/note",new{ns=namespaceKey,day,kind,text,entity,status});
     }
 
@@ -94,7 +101,7 @@ public sealed class HttpSidekickMemory : ISidekickMemory {
 
     public SidekickMemoryEntry[] OpenPromises(int day)=>Recall("待办 约定",day,planning:true).Where(e=>e.Kind=="promise"&&(e.Status??"open")=="open").ToArray();
 
-    public SidekickMemoryEntry[] RecentSummaries(int day,int count=3)=>Recall("昨天 干了什么",day,planning:false).Where(e=>e.Kind=="work_summary").Take(count).ToArray();
+    public SidekickMemoryEntry[] RecentSummaries(int day,int count=3)=>Recall("昨天 干了什么",day,planning:false).Where(e=>e.Kind=="work_summary"&&e.SourceGame==null).Take(count).ToArray();
 
     public SidekickMemoryEntry[] Recall(string query,int day,bool planning=false) {
         if(!Durable)return Array.Empty<SidekickMemoryEntry>();
@@ -133,7 +140,7 @@ public sealed class HttpSidekickMemory : ISidekickMemory {
                 if(item.ValueKind!=JsonValueKind.Object)throw new JsonException("expected memory entry object");
                 int d=item.TryGetProperty("day",out var dv)&&dv.ValueKind==JsonValueKind.Number&&dv.TryGetInt32(out int dn)?dn:day;
                 string? Read(string key)=>item.TryGetProperty(key,out var value)&&value.ValueKind==JsonValueKind.String?value.GetString():null;
-                if(Read("text") is {Length:>0} text)list.Add(new(d,Read("kind")??"find",text,Read("entity"),Read("status")));
+                if(Read("text") is {Length:>0} text)list.Add(new(d,Read("kind")??"find",text,Read("entity"),Read("status")){SourceGame=Read("source_game")});
             }
             lock(recallGate)entry.Notes=list.ToArray();
         } catch(Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException) {
@@ -188,7 +195,14 @@ public sealed class HttpSidekickMemory : ISidekickMemory {
     private async Task<string> PostRaw(string path,object body) {
         using var req=new HttpRequestMessage(HttpMethod.Post,baseUrl+path);
         if(token!=null)req.Headers.Authorization=new AuthenticationHeaderValue("Bearer",token);
-        req.Content=new StringContent(JsonSerializer.Serialize(body,JsonOpts),Encoding.UTF8,"application/json");
+        string json;
+        if(companion==null)json=JsonSerializer.Serialize(body,JsonOpts);
+        else {
+            var payload=JsonSerializer.SerializeToNode(body,JsonOpts)!.AsObject();
+            payload["companion"]=companion;
+            json=payload.ToJsonString(JsonOpts);
+        }
+        req.Content=new StringContent(json,Encoding.UTF8,"application/json");
         using var resp=await client.SendAsync(req).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         return await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
@@ -265,18 +279,21 @@ public sealed class HybridSidekickMemory : ISidekickMemory {
 }
 
 public static class SidekickMemoryFactory {
-    public static ISidekickMemory Create(string? provider,string? localPath,string namespaceKey,string? endpoint,string? tokenFile=null,Action<string>? warn=null) {
+    public static ISidekickMemory Create(string? provider,string? localPath,string namespaceKey,string? endpoint,string? tokenFile=null,Action<string>? warn=null,string? companion=null) {
         string mode=(provider??"local_json").Trim().ToLowerInvariant();
         if(mode=="none")return new NullSidekickMemory();
         string? token=ReadToken(tokenFile,warn);
-        if(mode=="http"&&!string.IsNullOrWhiteSpace(endpoint))return new HttpSidekickMemory(endpoint,namespaceKey,token,warn);
+        if(mode=="http"&&!string.IsNullOrWhiteSpace(endpoint))return new HttpSidekickMemory(endpoint,namespaceKey,token,warn,companion:companion);
         var local=new FarmhandMemory(localPath);
-        if(mode=="hybrid"&&!string.IsNullOrWhiteSpace(endpoint))return new HybridSidekickMemory(local,new HttpSidekickMemory(endpoint,namespaceKey,token,warn));
+        if(mode=="hybrid"&&!string.IsNullOrWhiteSpace(endpoint))return new HybridSidekickMemory(local,new HttpSidekickMemory(endpoint,namespaceKey,token,warn,companion:companion));
         return local;
     }
 
     private static string? ReadToken(string? tokenFile,Action<string>? warn) {
-        if(string.IsNullOrWhiteSpace(tokenFile)||!File.Exists(tokenFile))return null;
+        if(string.IsNullOrWhiteSpace(tokenFile))return null;
+        if(tokenFile.StartsWith("~/",StringComparison.Ordinal))
+            tokenFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),tokenFile[2..]);
+        if(!File.Exists(tokenFile))return null;
         try {
             string raw=File.ReadAllText(tokenFile).Trim();
             if(raw.StartsWith("{",StringComparison.Ordinal)) {

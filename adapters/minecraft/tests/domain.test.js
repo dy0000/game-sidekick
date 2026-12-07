@@ -187,7 +187,8 @@ const readFixture = async name => JSON.parse(await readFile(new URL(
 test('HTTP memory provider sends and reads the shared examples', async t => {
   const cases = await readFixture('memory-provider-cases')
   const api = await mockApi(t, () => [200, cases[api.requests.length - 1].response])
-  const memory = new MemoryStore({ provider: 'http', endpoint: api.url, namespace: cases[0].request.ns })
+  const { ns: namespace, companion } = cases[0].request
+  const memory = new MemoryStore({ provider: 'http', endpoint: api.url, namespace, companion })
   for (const { op, request, response } of cases) {
     if (op === 'note') await memory.note(request.text, request)
     if (op === 'recall') {

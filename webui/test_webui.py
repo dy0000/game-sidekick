@@ -96,9 +96,19 @@ class WebUITest(unittest.TestCase):
         _, data = self.req("GET", "/api/memories?game=minecraft&q=oak")
         self.assertEqual(data["files"][0]["entries"][0], {"index": 0, "day": 0, "kind": "promise",
                                                          "text": "Bring oak logs", "entity": "", "status": "done"})
-        _, saved = self.req("POST", "/api/settings", {"game": game, "config": {"CoopMemoryProvider": "http"}})
+        _, original = self.req("GET", "/api/settings?game=" + game)
+        self.assertFalse(original["config"]["CoopSharedMemory"])
+        _, saved = self.req("POST", "/api/settings", {"game": game, "config": {
+            "CoopMemoryProvider": "http", "CoopPersona": "小鲸", "CoopSharedMemory": True,
+            "CoopMemoryEndpoint": "http://127.0.0.1:6191", "CoopMemoryTokenFile": "~/.game-sidekick/shared-memory/token.txt",
+        }})
         self.assertEqual(saved["config"]["CoopMemoryProvider"], "http")
+        self.assertTrue(saved["config"]["CoopSharedMemory"])
         self.assertEqual(saved["together_dir"], str(root))
+        _, stardew = self.req("GET", "/api/settings?game=stardew-valley")
+        self.assertFalse(stardew["config"]["CoopSharedMemory"])
+        _, renamed = self.req("POST", "/api/settings", {"game": game, "config": {"CoopPersona": "另一人格"}})
+        self.assertFalse(renamed["config"]["CoopSharedMemory"])
         _, deleted = self.req("POST", "/api/memories/delete", {"game": game, "index": 0, "file": "memory.json"})
         self.assertEqual(deleted["removed"], note)
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"notes": []})

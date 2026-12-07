@@ -6,7 +6,7 @@ export class MemoryStore {
   #retryAt = 0
 
   constructor({ file, endpoint, token, tokenPath, provider = endpoint ? 'hybrid' : 'local_json',
-    namespace = 'minecraft', cooldownMs = 15_000 } = {}) {
+    namespace = 'minecraft', companion = '', cooldownMs = 15_000 } = {}) {
     this.provider = provider
     this.file = ['local_json', 'hybrid'].includes(provider) ? file : undefined
     if (endpoint && ['http', 'hybrid'].includes(provider)) {
@@ -20,6 +20,7 @@ export class MemoryStore {
     this.token = token
     this.tokenPath = tokenPath
     this.namespace = namespace
+    this.companion = [...companion.trim()].slice(0, 80).join('')
     this.cooldownMs = cooldownMs
     this.notes = this.file && existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')).notes : []
     if (!Array.isArray(this.notes) || this.notes.some(note => !note || typeof note.id !== 'string' ||
@@ -48,7 +49,7 @@ export class MemoryStore {
       const res = await fetch(`${this.endpoint}/memory/v1/${op}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json',
           ...(token && { Authorization: `Bearer ${token}` }) },
-        body: JSON.stringify({ ns: this.namespace, ...payload }),
+        body: JSON.stringify({ ns: this.namespace, ...(this.companion && { companion: this.companion }), ...payload }),
         signal: AbortSignal.timeout(1500), redirect: 'error',
       })
       if (!res.ok) {

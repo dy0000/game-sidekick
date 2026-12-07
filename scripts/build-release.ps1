@@ -39,13 +39,17 @@ function Stage-Shared {
         "hub/games/__init__.py", "hub/games/dont_starve_together.py",
         "webui/server.py", "webui/games.py", "webui/voice_daemon.py", "webui/index.html",
         "sdk/python/game_sidekick.py", "sdk/mcp/server.py", "mcp.example.json",
-        "protocol/coop-bridge-v1.schema.json"
+        "protocol/coop-bridge-v1.schema.json", "protocol/memory-provider-v1.schema.json"
     )) {
         $destination = Join-Path $stage $file
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
         Copy-Item -LiteralPath (Join-Path $repoRoot $file) -Destination $destination
     }
     Copy-Item -LiteralPath (Join-Path $repoRoot "webui/static") -Destination (Join-Path $stage "webui") -Recurse
+    $memory = New-Item -ItemType Directory -Force -Path (Join-Path $stage "memory")
+    foreach ($file in "server.py", "README.md") {
+        Copy-Item -LiteralPath (Join-Path $repoRoot "examples/memory-provider-python/$file") -Destination $memory.FullName
+    }
 
     foreach ($verb in "install", "uninstall") {
         $source = Join-Path $adapter "installer/$verb"
@@ -89,6 +93,8 @@ exit 1
         Write-Launcher ($entry.Key + ".bat") ($bat.Replace("__GAME__", $Game).Replace("__ARGS__", $entry.Value))
         Write-Launcher ($entry.Key + ".sh") ($sh.Replace("__GAME__", $Game).Replace("__ARGS__", $entry.Value))
     }
+    Write-Launcher "start-memory.bat" ($bat.Replace('webui\server.py" --game __GAME__ __ARGS__', 'memory\server.py"').Replace('本地控制台', '共享记忆服务'))
+    Write-Launcher "start-memory.sh" ($sh.Replace('webui/server.py" --game __GAME__ __ARGS__', 'memory/server.py"').Replace('本地控制台', '共享记忆服务'))
 }
 
 switch ($Game) {

@@ -72,6 +72,7 @@ DEFAULT_TOGETHER_CONFIG: dict[str, Any] = {
     "CoopChat": True,
     "CoopRemember": True,
     "CoopMemoryProvider": "local_json",
+    "CoopSharedMemory": False,
     "CoopMemoryEndpoint": "",
     "CoopMemoryTokenFile": "",
     "CoopCurfewTime": 2200,
@@ -473,6 +474,9 @@ class WebUIState:
         if isinstance(incoming_cfg, dict):
             if "ApiKeyFile" in incoming_cfg and str(incoming_cfg["ApiKeyFile"]) != str(cfg.get("ApiKeyFile", ".env")):
                 raise ValueError("api_key_file_cannot_be_changed_via_webui")
+            if ("CoopPersona" in incoming_cfg and "CoopSharedMemory" not in incoming_cfg
+                    and str(incoming_cfg["CoopPersona"] or "").strip() != cfg["CoopPersona"]):
+                cfg["CoopSharedMemory"] = False
             for k in WRITABLE_CONFIG_KEYS:
                 if k in incoming_cfg:
                     cfg[k] = incoming_cfg[k]
@@ -481,6 +485,7 @@ class WebUIState:
             cfg["CoopMode"] = "auto"
         if str(cfg.get("CoopMemoryProvider") or "") not in ALLOWED_MEMORY_PROVIDERS:
             cfg["CoopMemoryProvider"] = "local_json"
+        cfg["CoopSharedMemory"] = cfg.get("CoopSharedMemory") is True
         cfg["CoopAutoSummon"] = bool(cfg.get("CoopAutoSummon", True))
         cfg["CoopPlayAlong"] = bool(cfg.get("CoopPlayAlong", False))
         cfg["ModelApiMode"] = normalize_api_mode(str(cfg.get("ModelApiMode") or "chat_completions"))

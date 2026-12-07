@@ -2,7 +2,8 @@
   {
     "op": "note",
     "request": {
-      "ns": "shared-fixture:world:companion",
+      "ns": "minecraft:shared-fixture:25565:local",
+      "companion": "小鲸",
       "day": 7,
       "kind": "promise",
       "text": "Bring oak logs to camp"
@@ -15,7 +16,8 @@
   {
     "op": "recall",
     "request": {
-      "ns": "shared-fixture:world:companion",
+      "ns": "minecraft:shared-fixture:25565:local",
+      "companion": "小鲸",
       "query": "oak",
       "day": 7,
       "planning": true,
@@ -36,7 +38,8 @@
   {
     "op": "resolve",
     "request": {
-      "ns": "shared-fixture:world:companion",
+      "ns": "minecraft:shared-fixture:25565:local",
+      "companion": "小鲸",
       "match": "oak",
       "day": 7
     },
@@ -48,7 +51,8 @@
   {
     "op": "recall",
     "request": {
-      "ns": "shared-fixture:world:companion",
+      "ns": "minecraft:shared-fixture:25565:local",
+      "companion": "小鲸",
       "query": "oak",
       "day": 7,
       "planning": true,
@@ -62,7 +66,8 @@
   {
     "op": "forget",
     "request": {
-      "ns": "shared-fixture:world:companion",
+      "ns": "minecraft:shared-fixture:25565:local",
+      "companion": "小鲸",
       "keyword": "oak"
     },
     "response": {

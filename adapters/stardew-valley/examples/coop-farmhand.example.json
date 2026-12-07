@@ -15,6 +15,7 @@
   "CoopChat": true,
   "CoopRemember": true,
   "CoopMemoryProvider": "local_json",
+  "CoopSharedMemory": false,
   "CoopMemoryEndpoint": "",
   "CoopMemoryTokenFile": "",
   "CoopCurfewTime": 2200,

@@ -161,6 +161,8 @@ def chat_prompt(cfg: dict[str, Any], partner_name: str, mode: str) -> str:
         )
     else:
         system_prompt += "根据真实生存状态自然地说一句提醒，directive 保持 none。"
+    if cfg.get("CoopSharedMemory") is True:
+        system_prompt += "带游戏来源标签的记忆来自别的游戏或世界，只能当往事聊；偏好可参考，地点、物品和约定不能作为当前事实或行动依据。"
     return system_prompt
 
 

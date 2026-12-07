@@ -42,6 +42,7 @@ public sealed partial class Config {
     public bool CoopChat {get;set;}=true;
     public bool CoopRemember {get;set;}=true;
     public string CoopMemoryProvider {get;set;}="local_json";
+    public bool CoopSharedMemory {get;set;}=false;
     public string CoopMemoryEndpoint {get;set;}="";
     public string CoopMemoryTokenFile {get;set;}="";
     public int CoopCurfewTime {get;set;}=2200;

@@ -67,8 +67,10 @@ export function loadConfig(options = {}) {
     provider: memoryProvider,
     endpoint: saved.CoopMemoryEndpoint,
     token: env.GAME_SIDEKICK_MEMORY_TOKEN || env.MEMORY_PROVIDER_TOKEN,
-    tokenPath: saved.CoopMemoryTokenFile ? resolve(configDir, saved.CoopMemoryTokenFile) : undefined,
+    tokenPath: saved.CoopMemoryTokenFile?.startsWith('~/') ? resolve(homedir(), saved.CoopMemoryTokenFile.slice(2))
+      : saved.CoopMemoryTokenFile ? resolve(configDir, saved.CoopMemoryTokenFile) : undefined,
     namespace: `minecraft:${config.host}:${config.port}:${config.owner || 'local'}`.slice(0, 160),
+    companion: saved.CoopSharedMemory === true ? saved.CoopPersona || '' : '',
     ...config.memory,
   }
   return config

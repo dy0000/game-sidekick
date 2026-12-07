@@ -39,13 +39,14 @@ def _clean_text(text: str, limit: int = 240) -> str:
 
 class SidekickMemoryStore:
     def __init__(self, path: Path, *, provider: str = "local_json", endpoint: str = "",
-                 token: str = "", token_path: Path | None = None, namespace: str = ""):
+                 token: str = "", token_path: Path | None = None, namespace: str = "", companion: str = ""):
         self.path = Path(path)
         self.provider = provider
         self.endpoint = ""
         self.token = token
         self.token_path = token_path
         self.namespace = namespace
+        self.companion = companion.strip()[:80]
         self._retry_at = 0.0
         if endpoint and provider in ("http", "hybrid"):
             url = parse.urlsplit(endpoint)
@@ -100,8 +101,10 @@ class SidekickMemoryStore:
             headers = {"Content-Type": "application/json"}
             if token:
                 headers["Authorization"] = f"Bearer {token}"
-            req = request.Request(f"{self.endpoint}/memory/v1/{operation}",
-                                  json.dumps({"ns": self.namespace, **fields}).encode(), headers)
+            body = {"ns": self.namespace, **fields}
+            if self.companion:
+                body["companion"] = self.companion
+            req = request.Request(f"{self.endpoint}/memory/v1/{operation}", json.dumps(body).encode(), headers)
             with self._opener.open(req, timeout=1.5) as response:
                 result = json.load(response)
             if not isinstance(result, dict) or result.get("protocol") != "memory-provider/v1":
@@ -218,7 +221,8 @@ class SidekickMemoryStore:
         response = self._post("recall", query=query, day=day, planning=planning, limit=min(50, max(1, limit)))
         return [
             {"Kind": e["kind"], "Day": e["day"], "Text": e["text"], "Tag": e.get("entity") or "",
-             "Resolved": e.get("status") in ("done", "expired")}
+             "Resolved": e.get("status") in ("done", "expired"),
+             **({"SourceGame": e["source_game"]} if e.get("source_game") else {})}
             for e in response.get("entries", [])
         ]
 
@@ -230,8 +234,12 @@ class SidekickMemoryStore:
             snapshot = list(self._entries)
 
         merged = {(e["Kind"], e["Text"]): e for e in snapshot}
+        shared = []
         for item in self._remote_recall(q, current_day, limit, planning):
-            merged.setdefault((item["Kind"], item["Text"]), item)
+            if item.get("SourceGame"):
+                shared.append(item)
+            else:
+                merged.setdefault((item["Kind"], item["Text"]), item)
         scored: list[tuple[float, dict[str, Any]]] = []
         for idx, e in enumerate(merged.values()):
             kind = str(e.get("Kind") or "find")
@@ -263,7 +271,7 @@ class SidekickMemoryStore:
             scored.append((score, dict(e)))
 
         scored.sort(key=lambda pair: pair[0], reverse=True)
-        return [item for _, item in scored[: max(1, limit)]]
+        return ([item for _, item in scored] + shared)[: max(1, limit)]
 
     def all_entries(self) -> list[dict[str, Any]]:
         with self._lock:

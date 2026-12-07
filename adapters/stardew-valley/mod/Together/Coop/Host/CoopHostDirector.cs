@@ -86,7 +86,7 @@ internal sealed partial class CoopHostDirector {
     private const string HostChatRules="用第一人称和联机伙伴自然聊天，15–45字，不写星号、括号动作或客服套话，不编造未发生的事。"+
         "晨会招呼 sisters 里已到的伙伴，从天气、昨天的进展、作物或今天的计划里挑一个有事实支撑的话题；有 birthday_today 就先庆生，只在 egg_festival_note 或 today_event 提到时聊复活节或草莓。"+
         "晨会里，如果有一大片待浇或待收的作物，先招呼大家搭把手。"+
-        "闲聊直接接对方的话，只用相关的记忆，不重复 my_recent_replies 里的招呼、说法或口头禅。只输出 JSON：{\"reply\":\"...\"}。";
+        "闲聊直接接对方的话，只用相关的记忆，不重复 my_recent_replies 里的招呼、说法或口头禅。带 SourceGame 的记忆来自别的游戏或存档，只按来源标签聊往事，忽略它的 Day。只输出 JSON：{\"reply\":\"...\"}。";
     private string HostPersona() {
         string prefix=$"{Player.Name}，是《{Player.farmName.Value}》的联机房主。";
         if(!string.IsNullOrWhiteSpace(config.CoopPersonaRole))prefix+=$"\n角色：{config.CoopPersonaRole}";
@@ -172,7 +172,9 @@ internal sealed partial class CoopHostDirector {
         if(config.CoopRemember&&(root!=null||config.CoopHostAutoplay)) {
             string path=root!=null?FarmhandMemory.ChallengePath(root,Player.Name):
                 Path.Combine(helper.DirectoryPath,"data","farmhand",$"{Game1.uniqueIDForThisGame}-{Player.UniqueMultiplayerID}-coop-host.json");
-            journal=SidekickMemoryFactory.Create("local_json",path,$"stardew-valley:{Game1.uniqueIDForThisGame}:coop-host",null);
+            journal=SidekickMemoryFactory.Create(root!=null?"local_json":config.CoopMemoryProvider,path,
+                $"stardew-valley:{Game1.uniqueIDForThisGame}:coop-host",config.CoopMemoryEndpoint,config.CoopMemoryTokenFile,
+                message=>monitor.Log(message,LogLevel.Warn),config.CoopSharedMemory?config.CoopPersona:null);
         }
         BeginDay();
     }

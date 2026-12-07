@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -24,6 +26,11 @@ VALID_KINDS = ("preference", "promise", "find", "work_summary")
 BUCKET_LIMITS = {"preference": 64, "promise": 32, "work_summary": 56, "find": 192}
 CJK_RUN = re.compile(r"[\u4e00-\u9fff]{2,20}")
 WORD_RUN = re.compile(r"[A-Za-z0-9_]{2,32}")
+GAME_LABELS = {
+    "stardew-valley": ("星露谷物语", "另一个存档"),
+    "dont-starve-together": ("饥荒联机版", "另一个世界"),
+    "minecraft": ("我的世界", "另一个世界"),
+}
 
 
 def extract_terms(query: str) -> list[str]:
@@ -62,6 +69,11 @@ class SidekickMemoryStore:
                     created_at INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_sm_ns_kind ON sidekick_memories(ns, kind, day);
+                CREATE TABLE IF NOT EXISTS sidekick_namespaces (
+                    ns TEXT PRIMARY KEY,
+                    companion TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_sm_companion ON sidekick_namespaces(companion);
                 """
             )
             self._conn.commit()
@@ -70,13 +82,25 @@ class SidekickMemoryStore:
         with self._lock:
             self._conn.close()
 
-    def note(self, ns: str, day: int, kind: str, text: str, entity: str | None = None, status: str | None = None) -> bool:
+    def _set_companion(self, ns: str, companion: str | None) -> None:
+        if companion:
+            self._conn.execute(
+                "INSERT INTO sidekick_namespaces(ns, companion) VALUES (?, ?) "
+                "ON CONFLICT(ns) DO UPDATE SET companion=excluded.companion WHERE companion IS NOT excluded.companion",
+                (ns, companion),
+            )
+        else:
+            self._conn.execute("UPDATE sidekick_namespaces SET companion=NULL WHERE ns=? AND companion IS NOT NULL", (ns,))
+
+    def note(self, ns: str, day: int, kind: str, text: str, entity: str | None = None, status: str | None = None,
+             *, companion: str | None = None) -> bool:
         text = text.strip()[:400]
-        if not ns or not text or kind not in VALID_KINDS:
-            return False
         norm_status = "open" if kind == "promise" and not status else status
         now = int(time.time() * 1000)
-        with self._lock:
+        with self._lock, self._conn:
+            self._set_companion(ns, companion)
+            if not ns or not text or kind not in VALID_KINDS:
+                return False
             if kind == "work_summary":
                 self._conn.execute("DELETE FROM sidekick_memories WHERE ns=? AND kind='work_summary' AND day=?", (ns, day))
             else:
@@ -100,13 +124,14 @@ class SidekickMemoryStore:
                 """,
                 (ns, kind, limit),
             )
-            self._conn.commit()
             return True
 
-    def resolve(self, ns: str, day: int | None = None, match: str | None = None, keywords: list[str] | None = None, status: str = "done") -> bool:
+    def resolve(self, ns: str, day: int | None = None, match: str | None = None, keywords: list[str] | None = None,
+                status: str = "done", *, companion: str | None = None) -> bool:
         if status not in ("done", "expired"):
             status = "done"
-        with self._lock:
+        with self._lock, self._conn:
+            self._set_companion(ns, companion)
             rows = self._conn.execute(
                 "SELECT id, day, text FROM sidekick_memories WHERE ns=? AND kind='promise' AND COALESCE(status,'open')='open' ORDER BY id DESC",
                 (ns,),
@@ -124,24 +149,25 @@ class SidekickMemoryStore:
                     hit = True
                 if hit:
                     self._conn.execute("UPDATE sidekick_memories SET status=? WHERE id=?", (status, r["id"]))
-                    self._conn.commit()
                     return True
             return False
 
-    def forget(self, ns: str, keyword: str) -> int:
+    def forget(self, ns: str, keyword: str, *, companion: str | None = None) -> int:
         kw = keyword.strip()
-        if not ns or not kw:
-            return 0
         like = f"%{kw}%"
-        with self._lock:
+        with self._lock, self._conn:
+            self._set_companion(ns, companion)
+            if not ns or not kw:
+                return 0
             cur = self._conn.execute(
-                "DELETE FROM sidekick_memories WHERE ns=? AND (text LIKE ? OR COALESCE(entity,'') LIKE ?)",
-                (ns, like, like),
+                "DELETE FROM sidekick_memories WHERE (ns=? OR ns IN "
+                "(SELECT ns FROM sidekick_namespaces WHERE companion=?)) AND (text LIKE ? OR COALESCE(entity,'') LIKE ?)",
+                (ns, companion, like, like),
             )
-            self._conn.commit()
             return cur.rowcount
 
-    def recall(self, ns: str, query: str, day: int, planning: bool = False, limit: int = 5) -> list[dict[str, Any]]:
+    def recall(self, ns: str, query: str, day: int, planning: bool = False, limit: int = 5,
+               *, companion: str | None = None) -> list[dict[str, Any]]:
         terms = extract_terms(query)
         broad = None
         if not planning:
@@ -154,7 +180,9 @@ class SidekickMemoryStore:
             elif any(k in query for k in ("发现", "见闻")):
                 broad = "find"
 
-        with self._lock:
+        limit = max(1, min(limit, 20))
+        with self._lock, self._conn:
+            self._set_companion(ns, companion)
             rows = self._conn.execute(
                 "SELECT id, day, kind, text, entity, status FROM sidekick_memories WHERE ns=? ORDER BY day DESC, id DESC",
                 (ns,),
@@ -192,7 +220,63 @@ class SidekickMemoryStore:
                 }))
 
         scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
-        return [item for _, _, item in scored[: max(1, min(limit, 20))]]
+        entries = [item for _, _, item in scored[:limit]]
+        if companion and len(entries) < limit:
+            # Prefer local copies, even if local ranking didn't select the duplicate text.
+            seen = {" ".join(r["text"].casefold().split()) for r in rows}
+            entries.extend(self._recall_shared(ns, companion, terms, q_lower, day, planning,
+                                               min(limit - len(entries), max(1, limit // 2)), seen))
+        return entries
+
+    def _recall_shared(self, ns: str, companion: str, terms: list[str], query: str, day: int, planning: bool,
+                       slots: int, seen: set[str]) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT m.* FROM sidekick_memories m JOIN sidekick_namespaces n ON n.ns=m.ns "
+                "WHERE n.companion=(SELECT companion FROM sidekick_namespaces WHERE ns=? AND companion=?) "
+                "AND m.ns<>? AND (?=0 OR m.kind='preference')",
+                (ns, companion, ns, planning),
+            ).fetchall()
+        scored = []
+        for row in rows:
+            text, entity = row["text"].lower(), (row["entity"] or "").lower()
+            score = sum((4 if len(term) >= 3 else 2) for term in terms if term in text or term in entity)
+            if score and len(entity) >= 2 and entity in query:
+                score += 12
+            if score or row["kind"] == "preference":
+                scored.append((score, row["created_at"], row["id"], row))
+        scored.sort(reverse=True)
+
+        now = int(time.time() * 1000)
+        game = ns.split(":", 1)[0]
+        entries = []
+        for _, created_at, row_id, row in scored:
+            normalized = " ".join(row["text"].casefold().split())
+            if normalized in seen:
+                continue
+            seen.add(normalized)
+            source_game = row["ns"].split(":", 1)[0]
+            name, other_world = GAME_LABELS[source_game]
+            hours = max(0, (now - created_at) // 3_600_000)
+            age = ("刚才" if hours == 0 else f"{hours}小时前" if hours < 24
+                   else "昨天" if hours < 48 else f"{hours // 24}天前")
+            parts = [name]
+            if source_game == game:
+                parts.append(other_world)
+            kind, status = row["kind"], row["status"]
+            if kind == "promise" and (status or "open") == "open":
+                parts.append("还没兑现的约定")
+                kind, status = "find", None
+            elif kind == "find":
+                parts.append("那边的发现")
+            label = "【" + "·".join([*parts, age]) + "】"
+            # Adapters expect an integer. Use the caller's day as a placeholder;
+            # source_game marks it as non-local and the label alone supplies its age.
+            entries.append({"id": str(row_id), "day": day, "kind": kind, "status": status, "entity": None,
+                            "text": label + row["text"][:400 - len(label)], "source_game": source_game})
+            if len(entries) == slots:
+                break
+        return entries
 
 
 def make_handler(store: SidekickMemoryStore, token: str | None):
@@ -229,40 +313,52 @@ def make_handler(store: SidekickMemoryStore, token: str | None):
                 return
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
-            except Exception:
+            except (UnicodeDecodeError, json.JSONDecodeError):
                 self._send(400, {"error": "invalid_json"})
                 return
+            if not isinstance(body, dict):
+                self._send(400, {"error": "invalid_body"})
+                return
+            ns = str(body.get("ns", ""))
+            companion = body.get("companion", "")
+            if not isinstance(companion, str):
+                self._send(400, {"error": "invalid_companion"})
+                return
+            companion = (companion.strip()[:80] or None) if ns.split(":", 1)[0] in GAME_LABELS else None
 
             if self.path == "/memory/v1/note":
                 ok = store.note(
-                    ns=str(body.get("ns", "")),
+                    ns=ns,
                     day=int(body.get("day", 0)),
                     kind=str(body.get("kind", "")),
                     text=str(body.get("text", "")),
                     entity=body.get("entity"),
                     status=body.get("status"),
+                    companion=companion,
                 )
                 self._send(200, {"protocol": PROTOCOL, "ok": ok})
             elif self.path == "/memory/v1/recall":
                 entries = store.recall(
-                    ns=str(body.get("ns", "")),
+                    ns=ns,
                     query=str(body.get("query", "")),
                     day=int(body.get("day", 0)),
                     planning=bool(body.get("planning", False)),
                     limit=int(body.get("limit", 5)),
+                    companion=companion,
                 )
                 self._send(200, {"protocol": PROTOCOL, "entries": entries})
             elif self.path == "/memory/v1/resolve":
                 ok = store.resolve(
-                    ns=str(body.get("ns", "")),
+                    ns=ns,
                     day=body.get("day"),
                     match=body.get("match"),
                     keywords=body.get("keywords"),
                     status=str(body.get("status", "done")),
+                    companion=companion,
                 )
                 self._send(200, {"protocol": PROTOCOL, "ok": ok})
             elif self.path == "/memory/v1/forget":
-                removed = store.forget(ns=str(body.get("ns", "")), keyword=str(body.get("keyword", "")))
+                removed = store.forget(ns=ns, keyword=str(body.get("keyword", "")), companion=companion)
                 self._send(200, {"protocol": PROTOCOL, "ok": removed > 0, "removed": removed})
             else:
                 self._send(404, {"error": "unknown_route"})
@@ -280,11 +376,30 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Game Sidekick memory-provider/v1 reference server (SQLite).")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=6191)
-    parser.add_argument("--db", default="sidekick_memory.db")
-    parser.add_argument("--token", default="")
+    parser.add_argument("--db", help="SQLite file (default: ~/.game-sidekick/shared-memory/memory.db)")
+    parser.add_argument("--token", help="Bearer token (default: ~/.game-sidekick/shared-memory/token.txt)")
     args = parser.parse_args()
-    srv, store = create_server(args.host, args.port, args.db, args.token or None)
-    print(f"memory-provider/v1 listening on http://{args.host}:{args.port} (db={args.db})")
+    db, token = args.db, args.token
+    if db is None or token is None:
+        directory = Path.home() / ".game-sidekick" / "shared-memory"
+        directory.mkdir(parents=True, exist_ok=True)
+        if db is None:
+            db = directory / "memory.db"
+        if token is None:
+            token_file = directory / "token.txt"
+            try:
+                fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                token = token_file.read_text(encoding="utf-8").strip()
+                if not token:
+                    parser.error(f"Empty token file: {token_file}")
+            else:
+                token = secrets.token_urlsafe(32)
+                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                    stream.write(token + "\n")
+            print(f"Token file: {token_file}", flush=True)
+    srv, store = create_server(args.host, args.port, db, token or None)
+    print(f"memory-provider/v1 listening on http://{args.host}:{srv.server_address[1]} (db={db})", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

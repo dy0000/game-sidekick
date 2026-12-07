@@ -117,7 +117,16 @@ internal sealed partial class FarmhandCompanion {
         helper.Data.WriteJsonFile("config.json",latest);
     }
     internal void SetGoalFromUi(string text){SetGoal(text);config.CoopGoal=goal;SaveConfig(nameof(Config.CoopGoal));SendHeartbeat(force:true);}
-    internal void SetPersonaFromUi(string name){config.CoopPersona=name;config.CoopPersonaRole="";config.CoopPersonaStyle="";config.CoopPersonaPrompt="";config.CoopPersonaBias="";persona=FarmhandPrompt.ResolveProfile(config.CoopPersona,config.CoopPersonaRole,config.CoopPersonaStyle,config.CoopPersonaPrompt);profilePrefix=FarmhandPrompt.ProfilePrefix(persona,config.CoopPersona,config.CoopPersonaPrompt);SaveConfig(nameof(Config.CoopPersona),nameof(Config.CoopPersonaRole),nameof(Config.CoopPersonaStyle),nameof(Config.CoopPersonaPrompt),nameof(Config.CoopPersonaBias));ForgetThought();SendHello();SendHeartbeat(force:true);}
+    internal void SetPersonaFromUi(string name) {
+        bool leaveSharedMemory=config.CoopSharedMemory&&config.CoopPersona?.Trim()!=name;
+        config.CoopPersona=name;config.CoopPersonaRole="";config.CoopPersonaStyle="";config.CoopPersonaPrompt="";config.CoopPersonaBias="";
+        if(leaveSharedMemory)config.CoopSharedMemory=false;
+        persona=FarmhandPrompt.ResolveProfile(config.CoopPersona,config.CoopPersonaRole,config.CoopPersonaStyle,config.CoopPersonaPrompt);
+        profilePrefix=FarmhandPrompt.ProfilePrefix(persona,config.CoopPersona,config.CoopPersonaPrompt);
+        SaveConfig(nameof(Config.CoopPersona),nameof(Config.CoopPersonaRole),nameof(Config.CoopPersonaStyle),nameof(Config.CoopPersonaPrompt),nameof(Config.CoopPersonaBias),nameof(Config.CoopSharedMemory));
+        if(leaveSharedMemory&&running&&session is {} binding){CancelChat();OpenJournal(binding);}
+        ForgetThought();SendHello();SendHeartbeat(force:true);
+    }
     internal string PermissionSummary()=>perms.Summary();
     internal string ZoneSummary()=>hostWorkZones.Count==0?"全农场（不限分区）":string.Join("；",hostWorkZones.Select(z=>$"{z.Map}[{z.X},{z.Y} {z.Width}×{z.Height}]"));
     internal string UiSubtitle()=>$"状态：{(running?"运行中":"已暂停")} · 位置：{LocationLabel(Map())} · 体力：{(int)Game1.player.Stamina}/{(int)Game1.player.MaxStamina} · 空槽：{FreeSlots()} · {(Game1.player.useSeparateWallets?"独立钱包":"共享钱包")}";

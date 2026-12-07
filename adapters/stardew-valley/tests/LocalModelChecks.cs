@@ -62,6 +62,13 @@ internal static class LocalModelChecks {
         check(SpinWait.SpinUntil(()=>memory.Recall("valley",1).Any(e=>e.Text=="valley remote note"),TimeSpan.FromSeconds(2)),
             "HTTP memory returns the cached remote note after the background response");
 
+        using var sharedClient=new HttpClient(new SharedMemoryHandler());
+        var sharedMemory=new HttpSidekickMemory("http://memory.invalid","stardew-valley:farm:host:guest",client:sharedClient,companion:" 小鲸 ");
+        _=sharedMemory.OpenPromises(4);
+        check(SpinWait.SpinUntil(()=>sharedMemory.OpenPromises(4).Any(e=>e.Text=="温室待办"),TimeSpan.FromSeconds(2))&&
+            sharedMemory.OpenPromises(4).All(e=>e.Text=="温室待办"),
+            "OpenPromises ignores a shared open promise returned as a labelled find without a status");
+
         using var offlineClient=new HttpClient(new UnavailableMemoryHandler());
         var warning=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var offlineMem=new HttpSidekickMemory("http://memory.invalid","ns:test",warn:message=>warning.TrySetResult(message),client:offlineClient);
@@ -89,5 +96,17 @@ internal static class LocalModelChecks {
     private sealed class UnavailableMemoryHandler : HttpMessageHandler {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken)=>
             Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable));
+    }
+
+    private sealed class SharedMemoryHandler : HttpMessageHandler {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken) {
+            using var body=JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            if(body.RootElement.GetProperty("companion").GetString()!="小鲸"||!body.RootElement.GetProperty("planning").GetBoolean())
+                return new(System.Net.HttpStatusCode.BadRequest);
+            return new(System.Net.HttpStatusCode.OK){Content=new StringContent(
+                "{\"protocol\":\"memory-provider/v1\",\"entries\":["+
+                "{\"id\":\"1\",\"day\":4,\"kind\":\"promise\",\"text\":\"温室待办\",\"entity\":null,\"status\":\"open\"},"+
+                "{\"id\":\"2\",\"day\":4,\"kind\":\"find\",\"text\":\"【饥荒联机版·还没兑现的约定·刚才】收集木材\",\"entity\":null,\"status\":null,\"source_game\":\"dont-starve-together\"}]}")};
+        }
     }
 }

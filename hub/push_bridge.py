@@ -72,7 +72,7 @@ class PushAdapterBridge:
         self._event_seq = 0
         self._seen_inbound_ids: dict[tuple[str, str], None] = {}
 
-        self._memory_settings = ("local_json", "", "", "")
+        self._memory_settings = ("local_json", "", "", "", "")
         self.memory = self._memory_book(self.data_dir / "memory" / f"{self.game_id}-default.json", "host",
                                        self._world_id, self._memory_settings)
         self._peer_books: dict[str, SidekickMemoryStore] = {}
@@ -84,7 +84,7 @@ class PushAdapterBridge:
                 self.data_dir = data_dir
                 self._bind_books_locked(self._world_id, self._memory_settings)
 
-    def _bind_books_locked(self, world_id: str, settings: tuple[str, str, str, str]) -> None:
+    def _bind_books_locked(self, world_id: str, settings: tuple[str, str, str, str, str]) -> None:
         memory = self._memory_book(self.data_dir / "memory" / f"{self.game_id}-{world_id}.json",
                                    "host", world_id, settings)
         self._world_id = world_id
@@ -157,25 +157,27 @@ class PushAdapterBridge:
         provider = str(cfg.get("CoopMemoryProvider") or "local_json")
         if provider not in ("local_json", "http", "hybrid", "none"):
             provider = "local_json"
-        endpoint = token_file = token = ""
+        endpoint = token_file = token = companion = ""
         if provider in ("http", "hybrid"):
             endpoint = str(cfg.get("CoopMemoryEndpoint") or "").strip()
             token_file = str(cfg.get("CoopMemoryTokenFile") or "").strip()
             token = (os.environ.get("GAME_SIDEKICK_MEMORY_TOKEN") or os.environ.get("MEMORY_PROVIDER_TOKEN")
                      or env.get("GAME_SIDEKICK_MEMORY_TOKEN") or env.get("MEMORY_PROVIDER_TOKEN") or "").strip()
-        settings = (provider, endpoint, token_file, token)
+            if cfg.get("CoopSharedMemory") is True:
+                companion = str(cfg.get("CoopPersona") or "").strip()[:80]
+        settings = (provider, endpoint, token_file, token, companion)
         if clean != self._world_id or settings != self._memory_settings:
             self._bind_books_locked(clean, settings)
 
     def _memory_book(self, path: Path, peer_id: str, world_id: str,
-                     settings: tuple[str, str, str, str]) -> SidekickMemoryStore:
-        provider, endpoint, token_file, token = settings
+                     settings: tuple[str, str, str, str, str]) -> SidekickMemoryStore:
+        provider, endpoint, token_file, token, companion = settings
         if provider == "http" and not endpoint:
             raise ConfigFileError("CoopMemoryEndpoint is required for CoopMemoryProvider=http")
         try:
             token_path = self.data_dir.parent / Path(token_file).expanduser() if token_file else None
             return SidekickMemoryStore(path, provider=provider, endpoint=endpoint, token=token,
-                                       token_path=token_path,
+                                       token_path=token_path, companion=companion,
                                        namespace=f"{self.game_id}:{world_id}:{peer_id}"[:160])
         except (OSError, ValueError) as exc:
             raise ConfigFileError(f"Cannot configure {provider} memory provider: {exc}") from exc

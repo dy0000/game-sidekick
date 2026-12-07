@@ -19,7 +19,7 @@ function showTab(name) {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + name));
   $('pageTitle').textContent = PAGES[name][0];
   $('pageDesc').textContent = PAGES[name][1];
-  if (name === 'persona') loadMemories();
+  if (name === 'persona') { loadMemories(); if (usesSharedMemory()) testMemoryProvider(); }
   if (name === 'voice') loadVoiceSettings();
   if (name === 'live') refreshLive();
   if (name === 'ai') loadIntegration();
@@ -38,7 +38,7 @@ function renderSelectTiles(selectId, boxId, tall) {
     b.className = 'tile' + (tall ? ' tall' : '') + (sel.value === opt.value ? ' active' : '');
     b.innerHTML = `<div class="av" style="background:${AVATAR_COLORS[i % AVATAR_COLORS.length]}">${escapeHtml(opt.textContent.trim().slice(0, 1))}</div>
       <div><b>${escapeHtml(opt.textContent)}</b><span>${escapeHtml(opt.dataset.desc || '')}</span></div>`;
-    b.onclick = () => { sel.value = opt.value; renderSelectTiles(selectId, boxId, tall); };
+    b.onclick = () => { sel.value = opt.value; renderSelectTiles(selectId, boxId, tall); sel.dispatchEvent(new Event('change')); };
     box.appendChild(b);
   });
 }
@@ -64,6 +64,11 @@ function renderPersonaTiles(forceCustom = false) {
   const sel = $('cfgPersona'), box = $('personaTiles');
   const customActive = forceCustom || hasCustomPersonaOverrides();
   const curName = $('cfgPersonaName').value.trim() || settingsProfile.persona;
+  const sharing = $('cfgSharedMemory');
+  if (sharing.checked && sharing.dataset.persona !== curName) {
+    sharing.checked = false;
+    clearMemoryStatus();
+  }
   const normalizedName = normalizePersonaPreset(curName);
   sel.value = customActive ? '__custom__' : normalizedName;
   box.innerHTML = '';
@@ -225,6 +230,8 @@ async function loadSettings(overrideDir) {
   $('cfgPlayAlong').checked = !!c.CoopPlayAlong;
   $('cfgGoal').value = c.CoopGoal || '';
   $('cfgRemember').checked = !!c.CoopRemember;
+  $('cfgSharedMemory').checked = c.CoopSharedMemory === true;
+  $('cfgSharedMemory').dataset.persona = $('cfgPersonaName').value.trim() || settingsProfile.persona;
   $('cfgMemProvider').value = c.CoopMemoryProvider || 'local_json';
   $('cfgMemEndpoint').value = c.CoopMemoryEndpoint || '';
   $('cfgMemTokenFile').value = c.CoopMemoryTokenFile || '';
@@ -233,6 +240,8 @@ async function loadSettings(overrideDir) {
   renderPresets();
   renderPersonaTiles(false);
   renderSelectTiles('cfgMemProvider', 'memTiles', true);
+  clearMemoryStatus();
+  if ($('tab-persona').classList.contains('active') && usesSharedMemory()) testMemoryProvider();
 }
 
 async function saveSettings() {
@@ -267,6 +276,7 @@ async function saveSettings() {
         CoopPlayAlong: $('cfgPlayAlong').checked,
         CoopGoal: $('cfgGoal').value.trim(),
         CoopRemember: $('cfgRemember').checked,
+        CoopSharedMemory: $('cfgSharedMemory').checked,
         CoopMemoryProvider: $('cfgMemProvider').value,
         CoopMemoryEndpoint: $('cfgMemEndpoint').value.trim(),
         CoopMemoryTokenFile: $('cfgMemTokenFile').value.trim(),
@@ -307,16 +317,41 @@ $('btnTestModel').onclick = async () => {
   }
 };
 
-$('btnTestMem').onclick = async () => {
+let memoryProbe = 0;
+function usesSharedMemory() {
+  return $('cfgSharedMemory').checked && ['hybrid', 'http'].includes($('cfgMemProvider').value);
+}
+function clearMemoryStatus() {
+  memoryProbe++;
+  $('memTestOut').style.display = 'none';
+}
+async function testMemoryProvider() {
+  const probe = ++memoryProbe;
   const box = $('memTestOut');
   setStatus(box, '', '正在探测 /health …');
   try {
     const res = await api('/api/test-memory', { endpoint: $('cfgMemEndpoint').value.trim() });
-    if (res.ok) setStatus(box, 'ok', '记忆服务正常 · ' + escapeHtml(JSON.stringify(res.health)));
-    else setStatus(box, 'err', '连接失败：' + escapeHtml(res.error));
+    if (probe !== memoryProbe) return;
+    if (res.ok) setStatus(box, 'ok', '记忆服务可连接 · ' + escapeHtml(JSON.stringify(res.health)));
+    else setStatus(box, 'err', '连接失败：' + escapeHtml(res.error) + '。本地共享服务可用发行包中的 start-memory 手动启动。');
   } catch (e) {
-    setStatus(box, 'err', '探测出错：' + escapeHtml(e.message));
+    if (probe === memoryProbe) setStatus(box, 'err', '探测出错：' + escapeHtml(e.message));
   }
+}
+$('btnTestMem').onclick = testMemoryProvider;
+$('cfgMemEndpoint').addEventListener('input', clearMemoryStatus);
+$('cfgMemProvider').addEventListener('change', () => {
+  if (usesSharedMemory()) testMemoryProvider();
+  else clearMemoryStatus();
+});
+$('cfgSharedMemory').onchange = () => {
+  if (!$('cfgSharedMemory').checked) { clearMemoryStatus(); return; }
+  $('cfgSharedMemory').dataset.persona = $('cfgPersonaName').value.trim() || settingsProfile.persona;
+  $('cfgMemProvider').value = 'hybrid';
+  $('cfgMemEndpoint').value = 'http://127.0.0.1:6191';
+  $('cfgMemTokenFile').value = '~/.game-sidekick/shared-memory/token.txt';
+  renderSelectTiles('cfgMemProvider', 'memTiles', true);
+  testMemoryProvider();
 };
 
 // ---------- Memories ----------
