@@ -103,7 +103,7 @@ Add [`mcp.example.json`](mcp.example.json) to any stdio MCP client (Claude Deskt
 }
 ```
 
-Auto-discovers `~/.game-sidekick/<game>.json` (or `SIDEKICK_CONNECTION`) and exposes 8 tools: `sidekick_capabilities`, `sidekick_observe`, `sidekick_tools`, `sidekick_events`, `sidekick_advise`, `sidekick_chat`, `sidekick_control`, and `sidekick_receipt`.
+Auto-discovers `~/.game-sidekick/<game>.json` (Minecraft: `minecraft-sidekick.json`) (or `SIDEKICK_CONNECTION`) and exposes 8 tools: `sidekick_capabilities`, `sidekick_observe`, `sidekick_tools`, `sidekick_events`, `sidekick_advise`, `sidekick_chat`, `sidekick_control`, and `sidekick_receipt`.
 
 Hand [`llms.txt`](llms.txt) directly to any AI assistant for a one-page integration guide and safety rules.
 

@@ -12,6 +12,8 @@ import { MemoryStore, validateMemoryConfig } from './memory.js'
 import { LlmClient } from './llm.js'
 
 const HOME_DIR = join(homedir(), '.game-sidekick')
+// Not minecraft.json: that name is used by Mindcraft/MindServer integrations on the same machine.
+export const CONNECTION_FILE = 'minecraft-sidekick.json'
 const DEFAULT_NAMES = ['XiaoMai', 'XiaoShi', 'AYu']
 const validName = name => typeof name === 'string' && /^[A-Za-z0-9_]{3,16}$/.test(name)
 const object = value => value && typeof value === 'object' && !Array.isArray(value)
@@ -27,12 +29,12 @@ export function loadConfig(options = {}) {
   const config = {
     host: '127.0.0.1', port: 25565, auth: 'offline', bots: [DEFAULT_NAMES[0]], owner: '',
     bridgePort: 17925, persona: saved.CoopPersona || '冒险伙伴',
-    connectionFile: join(HOME_DIR, 'minecraft.json'), permissions: {},
+    connectionFile: join(HOME_DIR, CONNECTION_FILE), permissions: {},
     ...saved, ...options, configDir, profilesFolder: join(configDir, 'profiles'),
   }
   if (config.writeConnection === false) config.connectionFile = undefined
   if (options.configDir && !options.connectionFile && !saved.connectionFile && config.connectionFile) {
-    config.connectionFile = join(dirname(configDir), 'minecraft.json')
+    config.connectionFile = join(dirname(configDir), CONNECTION_FILE)
   }
   if (config.connectionFile) config.connectionFile = resolve(config.connectionFile)
   if (typeof config.host !== 'string' || !config.host || /[\s/\\]/u.test(config.host) ||

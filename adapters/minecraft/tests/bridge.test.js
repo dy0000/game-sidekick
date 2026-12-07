@@ -45,7 +45,7 @@ class MockBotAgent extends BotAgent {
 
 async function startRuntime(t, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'sidekick-bridge-'))
-  const connectionFile = join(dir, 'minecraft.json')
+  const connectionFile = join(dir, 'minecraft-sidekick.json')
   const runtime = new MinecraftSidekickRuntime({
     botFactory: options => new MockBotAgent(options), bots: ['XiaoMai'], bridgePort: 0,
     configDir: join(dir, 'config'), connectionFile, llm: { apiKey: '', baseUrl: 'http://127.0.0.1:1' },

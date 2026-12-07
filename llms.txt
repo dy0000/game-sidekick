@@ -15,7 +15,7 @@ Add this to any MCP client (Claude Desktop, Cursor, Windsurf, AstrBot, Antigravi
   }
 }
 ```
-Auto-discovery reads `~/.game-sidekick/<game>.json`. Set `SIDEKICK_GAME` to `dont-starve-together` or `minecraft` for MCP (default: `stardew-valley`), or use `SIDEKICK_CONNECTION` to specify a file directly. Zero pip dependencies required.
+Auto-discovery reads `~/.game-sidekick/<game>.json` (Minecraft: `minecraft-sidekick.json`). Set `SIDEKICK_GAME` to `dont-starve-together` or `minecraft` for MCP (default: `stardew-valley`), or use `SIDEKICK_CONNECTION` to specify a file directly. Zero pip dependencies required.
 
 ## 2. Fastest Way in Python (Zero Dependencies)
 ```python

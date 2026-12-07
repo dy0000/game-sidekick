@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from hub.games import dont_starve_together as dst
 from hub.http_server import ConfigFileError, read_json_object
-from sdk.python.game_sidekick import SidekickClient
+from sdk.python.game_sidekick import CONNECTION_FILES, SidekickClient
 
 LOG = logging.getLogger("webui.server")
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -244,7 +244,7 @@ class GameProfile:
 
 
 def _mc_connection() -> Path:
-    return Path.home() / ".game-sidekick" / "minecraft.json"
+    return Path.home() / ".game-sidekick" / CONNECTION_FILES["minecraft"]
 
 
 DEFAULT_GAME = "stardew-valley"

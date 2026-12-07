@@ -40,7 +40,7 @@ process.once('SIGINT', interrupt)
 process.once('SIGTERM', interrupt)
 const client = new Agent({ keepAlive: true })
 const dir = await mkdtemp(join(tmpdir(), 'sidekick-minecraft-live-'))
-const connectionFile = join(dir, 'minecraft.json')
+const connectionFile = join(dir, 'minecraft-sidekick.json')
 let runtime
 
 async function waitFor(check, description, timeoutMs) {

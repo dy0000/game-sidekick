@@ -84,9 +84,14 @@ class WebUITest(unittest.TestCase):
                 self.req("GET", url)
             self.assertEqual(invalid.exception.code, 404)
 
+    def test_minecraft_default_connection_file_is_not_mindserver_file(self) -> None:
+        from webui import games
+        with patch.object(Path, "home", return_value=Path(self.tmp.name)):
+            self.assertEqual(games._mc_connection(), Path(self.tmp.name) / ".game-sidekick" / "minecraft-sidekick.json")
+
     def test_minecraft_memory_and_settings_use_the_profile_directory(self) -> None:
         root = Path(self.tmp.name)
-        conn = root / "minecraft.json"
+        conn = root / "minecraft-sidekick.json"
         conn.write_text(json.dumps({"config_dir": str(root)}), encoding="utf-8")
         game = "minecraft"
         self.state.connection_files[game] = conn
@@ -171,7 +176,7 @@ class WebUITest(unittest.TestCase):
         bridge_thread = threading.Thread(target=bridge.serve_forever, daemon=True)
         bridge_thread.start()
         self.addCleanup(bridge.shutdown)
-        conn = Path(self.tmp.name) / "minecraft.json"
+        conn = Path(self.tmp.name) / "minecraft-sidekick.json"
         conn.write_text(json.dumps({
             "url": f"http://127.0.0.1:{bridge.server_address[1]}", "token": token, "game_id": "minecraft",
         }), encoding="utf-8")

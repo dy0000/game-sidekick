@@ -103,6 +103,11 @@ class SdkAndMcpTest(unittest.TestCase):
         chat = client.chat("昨天忙得怎么样？", command_id="chat-1")
         self.assertEqual(chat["command_status"], "committed")
 
+    def test_minecraft_connection_file_does_not_collide_with_mindserver(self) -> None:
+        with patch.dict(os.environ, {"SIDEKICK_CONNECTION": ""}), patch.object(Path, "home", return_value=Path(self.tmp.name)):
+            self.assertEqual(SidekickClient.connection_path("minecraft").name, "minecraft-sidekick.json")
+            self.assertEqual(SidekickClient.connection_path("dont-starve-together").name, "dont-starve-together.json")
+
     def test_mcp_rpc_initialize_list_and_call(self) -> None:
         stdin = io.StringIO('{"broken":\n{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
         stdout = io.StringIO()

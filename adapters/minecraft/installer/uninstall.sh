@@ -17,7 +17,7 @@ if "$interactive" && ! "$purge" && [[ -t 0 && -d "$config" ]]; then
     case "$answer" in y|Y|yes|YES) purge=true ;; esac
   fi
 fi
-rm -f -- "$HOME/.game-sidekick/minecraft.json"
+rm -f -- "$HOME/.game-sidekick/minecraft-sidekick.json"
 if "$purge"; then
   rm -rf -- "$config"
 fi

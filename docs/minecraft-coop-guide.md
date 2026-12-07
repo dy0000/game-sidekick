@@ -35,8 +35,8 @@ start-minecraft-sidekick.bat --host 127.0.0.1 --port 25565 --bots XiaoMai,XiaoSh
 
 不填模型 Key 也能执行指令、吃东西避险并查看实时生命、饥饿和背包。要开启模型对话，可在 `~/.game-sidekick/minecraft/.env` 填写 `DEEPSEEK_API_KEY` 或 `OPENAI_API_KEY`，按需设置对应的 `*_BASE_URL`（远程服务用 HTTPS）；改完重启适配器。
 
-本机装有 Python 3.10+ 时，可选用 `start-webui.bat` / `bash start-webui.sh` 打开控制台（源码运行 `python webui/server.py --game minecraft --open`），或运行 `start-voice` 启动语音。在实时联机页选择「我的世界 (Minecraft)」，可查看伙伴、控制采集、跟随、睡觉、挖矿、合成、存箱、战斗和建造权限，并生成 MCP 配置。人格与记忆页可浏览此配置目录下的 `memory.json`，也可选择 `local_json`、`http`、`hybrid` 或 `none`；更改适配器启动配置后需重启适配器。也可直接运行 `sdk/mcp/server.py`，在 MCP 配置的 `SIDEKICK_CONNECTION` 指向 `~/.game-sidekick/minecraft.json`，使用实际绝对路径。关闭 WebUI 不会停止伙伴。
+本机装有 Python 3.10+ 时，可选用 `start-webui.bat` / `bash start-webui.sh` 打开控制台（源码运行 `python webui/server.py --game minecraft --open`），或运行 `start-voice` 启动语音。在实时联机页选择「我的世界 (Minecraft)」，可查看伙伴、控制采集、跟随、睡觉、挖矿、合成、存箱、战斗和建造权限，并生成 MCP 配置。人格与记忆页可浏览此配置目录下的 `memory.json`，也可选择 `local_json`、`http`、`hybrid` 或 `none`；更改适配器启动配置后需重启适配器。也可直接运行 `sdk/mcp/server.py`，在 MCP 配置的 `SIDEKICK_CONNECTION` 指向 `~/.game-sidekick/minecraft-sidekick.json`，使用实际绝对路径。关闭 WebUI 不会停止伙伴。
 
 手动配置远程记忆服务时，把 `CoopMemoryProvider` 设为 `http`，并填写 `CoopMemoryEndpoint`。
 
-卸载时先按 Ctrl+C 停止适配器，再运行 `uninstall.bat` 或 `bash uninstall.sh`。脚本删除 `~/.game-sidekick/minecraft.json`，配置和记忆可选择保留；无交互模式默认保留，需显式加 `-Purge` 或 `--purge` 才删除。最后可删除解压目录。卸载不会改动 Minecraft 世界存档。
+卸载时先按 Ctrl+C 停止适配器，再运行 `uninstall.bat` 或 `bash uninstall.sh`。脚本删除 `~/.game-sidekick/minecraft-sidekick.json`，配置和记忆可选择保留；无交互模式默认保留，需显式加 `-Purge` 或 `--purge` 才删除。最后可删除解压目录。卸载不会改动 Minecraft 世界存档。

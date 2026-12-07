@@ -29,7 +29,7 @@
 }
 ```
 
-MCP Server 只用 Python 标准库，不需要 `pip install`。它默认读取 `~/.game-sidekick/stardew-valley.json`。设置 `SIDEKICK_GAME` 为 `dont-starve-together` 或 `minecraft` 可选择对应的游戏连接文件；`SIDEKICK_CONNECTION` 可直接指定文件路径。MCP 提供 8 个工具：
+MCP Server 只用 Python 标准库，不需要 `pip install`。它默认读取 `~/.game-sidekick/stardew-valley.json`。设置 `SIDEKICK_GAME` 为 `dont-starve-together` 或 `minecraft` 可选择对应的游戏连接文件（Minecraft 为 `~/.game-sidekick/minecraft-sidekick.json`）；`SIDEKICK_CONNECTION` 可直接指定文件路径。MCP 提供 8 个工具：
 
 | 工具 | 用途 |
 | --- | --- |

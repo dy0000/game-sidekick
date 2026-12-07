@@ -1,7 +1,7 @@
 """Zero-dependency Python SDK & CLI for Game Sidekick (CoopBridge/v1).
 
 Auto-discovers the local game bridge connection written by install.bat/install.ps1
-at ~/.game-sidekick/<game>.json (or via SIDEKICK_CONNECTION env var), so AI agents
+at ~/.game-sidekick/<game>.json (Minecraft: minecraft-sidekick.json; or via SIDEKICK_CONNECTION env var), so AI agents
 and scripts can observe and coordinate any supported game in 3 lines of code.
 
 Example:
@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 
 __version__ = "0.1.0"
+# Minecraft avoids minecraft.json, which Mindcraft/MindServer integrations use on the same machine.
+CONNECTION_FILES = {"minecraft": "minecraft-sidekick.json"}
 
 
 class SidekickClient:
@@ -48,7 +50,7 @@ class SidekickClient:
         env_path = os.environ.get("SIDEKICK_CONNECTION")
         if env_path:
             return Path(env_path).expanduser().resolve()
-        registered = Path.home() / ".game-sidekick" / f"{game}.json"
+        registered = Path.home() / ".game-sidekick" / CONNECTION_FILES.get(game, f"{game}.json")
         local = Path.cwd() / ".local.json"
         return local if not registered.is_file() and local.is_file() else registered
 

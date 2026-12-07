@@ -103,7 +103,7 @@
 }
 ```
 
-服务会自动读取 `~/.game-sidekick/<game>.json`（或环境变量 `SIDEKICK_CONNECTION`），提供 8 个工具：`sidekick_capabilities`、`sidekick_observe`、`sidekick_tools`、`sidekick_events`、`sidekick_advise`、`sidekick_chat`、`sidekick_control`、`sidekick_receipt`。
+服务会自动读取 `~/.game-sidekick/<game>.json`（Minecraft 为 `minecraft-sidekick.json`）（或环境变量 `SIDEKICK_CONNECTION`），提供 8 个工具：`sidekick_capabilities`、`sidekick_observe`、`sidekick_tools`、`sidekick_events`、`sidekick_advise`、`sidekick_chat`、`sidekick_control`、`sidekick_receipt`。
 
 要让 AI 自动理解接入方式与安全规则，直接把 [`llms.txt`](llms.txt) 交给它即可。
 
