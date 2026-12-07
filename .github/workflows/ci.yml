@@ -18,6 +18,11 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
       - name: Run Shared Hub & DST adapter tests
         run: python -m unittest discover -s hub -v
 
@@ -30,14 +35,19 @@ jobs:
       - name: Run pluggable memory provider tests
         run: python -m unittest discover -s examples/memory-provider-python -v
 
+      - name: Run Minecraft adapter domain & CoopBridge tests
+        run: node --test adapters/minecraft/tests/*.test.js
+
       - name: Validate shell scripts syntax & LF line endings
         run: |
           bash -n adapters/stardew-valley/installer/install.sh
           bash -n adapters/dont-starve-together/installer/install.sh
           bash -n adapters/dont-starve-together/installer/uninstall.sh
+          bash -n adapters/minecraft/installer/install.sh
+          bash -n adapters/minecraft/installer/uninstall.sh
           bash -n webui/start-webui.sh
           bash -n webui/start-voice.sh
-          ! grep -U $'\r' adapters/stardew-valley/installer/install.sh adapters/dont-starve-together/installer/install.sh adapters/dont-starve-together/installer/uninstall.sh webui/start-webui.sh webui/start-voice.sh
+          ! grep -U $'\r' adapters/stardew-valley/installer/install.sh adapters/dont-starve-together/installer/install.sh adapters/dont-starve-together/installer/uninstall.sh adapters/minecraft/installer/install.sh adapters/minecraft/installer/uninstall.sh webui/start-webui.sh webui/start-voice.sh
 
       - name: Repository hygiene check (no secrets or compiled binaries)
         run: |

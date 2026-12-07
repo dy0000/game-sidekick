@@ -297,7 +297,7 @@ def parse_voice_intent(
 
     # 2. Direct budget update (e.g. "预算设为1500", "今天最多花800金", "采购预算改成0")
     bm = re.search(r"(?:预算|采购预算|每日预算|最多花|花费上限)[^\d]{0,6}(\d{1,6})", clean)
-    if bm and not dst:
+    if bm and not dst and game_id != "minecraft":
         limit = max(0, min(50000, int(bm.group(1))))
         return {"kind": "control", "op": "set_budget", "gold_limit": limit, "summary": f"语音指挥：每日预算设为 {limit} 金"}
 
@@ -306,7 +306,14 @@ def parse_voice_intent(
     dis_match = re.search(r"(?:关闭|关掉|禁止|不准|不要去|别去|停用|取消)", clean)
     if (en_match or dis_match) and not (en_match and dis_match):
         enabled = bool(en_match)
-        for key, label, kws in DST_VOICE_PERM_KEYWORDS if dst else VOICE_PERM_KEYWORDS:
+        perms = DST_VOICE_PERM_KEYWORDS if dst else VOICE_PERM_KEYWORDS
+        if game_id == "minecraft":
+            perms = (
+                ("gather", "采集", ("采集", "砍树")), ("follow", "跟随", ("跟随",)), ("sleep", "睡觉", ("睡觉",)),
+                ("mine", "挖矿", ("挖矿",)), ("craft", "合成", ("合成",)), ("store", "存箱", ("存箱",)),
+                ("combat", "战斗", ("战斗", "打怪")), ("build", "建造", ("建造", "放置")),
+            )
+        for key, label, kws in perms:
             if any(kw in clean for kw in kws):
                 return {
                     "kind": "control",
@@ -325,6 +332,9 @@ def parse_voice_intent(
     if fm and fm.group(1).strip():
         kw = fm.group(1).strip()
         return {"kind": "chat", "mode": "forget", "text": kw, "summary": f"语音遗忘：{kw[:24]}"}
+
+    if game_id == "minecraft":
+        return {"kind": "chat", "mode": "chat", "text": clean or text, "summary": "语音聊天或指令"}
 
     # 5. Natural-language work directive vs casual voice chat
     advice_kws = (
@@ -497,10 +507,13 @@ def resolve_together_dir(explicit: str | Path | None = None, connection_file: Pa
 
 class WebUIState:
     def __init__(self, together_dir: Path | None = None, connection_file: Path | None = None, game: str = "auto"):
-        self.connection_file = connection_file.resolve() if connection_file else (
+        self.connection_file = connection_file.resolve() if connection_file and game != "minecraft" else (
             SidekickClient.connection_path() if SidekickClient else Path.home() / ".game-sidekick" / "stardew-valley.json"
         )
         self.dst_connection_file = Path.home() / ".game-sidekick" / "dont-starve-together.json"
+        self.mc_connection_file = connection_file.resolve() if connection_file and game == "minecraft" else (
+            Path.home() / ".game-sidekick" / "minecraft.json"
+        )
         self.active_game = game
         if game == "dont-starve-together":
             self.together_dir = Path(together_dir or self.dst_connection_file.with_suffix("")).expanduser().resolve()
@@ -511,6 +524,16 @@ class WebUIState:
                     for book in old_books.glob("dont-starve-together-*.json"):
                         new_books.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(book, new_books / book.name)
+        elif game == "minecraft":
+            config_dir = None
+            if together_dir is None and self.mc_connection_file.is_file():
+                try:
+                    conn = json.loads(self.mc_connection_file.read_text(encoding="utf-8-sig"))
+                    if isinstance(conn, dict) and isinstance(conn.get("config_dir"), str):
+                        config_dir = conn["config_dir"]
+                except (OSError, ValueError):
+                    pass
+            self.together_dir = Path(together_dir or config_dir or self.mc_connection_file.with_suffix("")).expanduser().resolve()
         else:
             self.together_dir = resolve_together_dir(together_dir, self.connection_file)
         self._voice_cache_key: tuple[Path, float | None] | None = None
@@ -548,9 +571,9 @@ class WebUIState:
         if self.active_game == "dont-starve-together":
             return self.active_game
         req = str(requested or "").strip().lower()
-        if req in ("stardew-valley", "dont-starve-together"):
+        if req in ("stardew-valley", "dont-starve-together", "minecraft"):
             return req
-        if self.active_game in ("stardew-valley", "dont-starve-together"):
+        if self.active_game in ("stardew-valley", "minecraft"):
             return self.active_game
         if self.dst_bridge is not None and self.dst_bridge.is_connected():
             return "dont-starve-together"
@@ -566,6 +589,8 @@ class WebUIState:
         cfg = dict(DEFAULT_TOGETHER_CONFIG)
         if self.active_game == "dont-starve-together":
             cfg.update(CoopGoal="和你一起探索，路上互相照应。", CoopPersona="生存伙伴")
+        elif self.active_game == "minecraft":
+            cfg.update(CoopGoal="一起探索和收集物资。", CoopPersona="冒险伙伴")
         p = self.config_path()
         if p.is_file():
             try:
@@ -627,7 +652,7 @@ class WebUIState:
         cfg["CoopAutoSummon"] = bool(cfg.get("CoopAutoSummon", True))
         cfg["CoopPlayAlong"] = bool(cfg.get("CoopPlayAlong", False))
         cfg["ModelApiMode"] = normalize_api_mode(str(cfg.get("ModelApiMode") or "chat_completions"))
-        default_persona = "生存伙伴" if self.active_game == "dont-starve-together" else "农场伙伴"
+        default_persona = {"dont-starve-together": "生存伙伴", "minecraft": "冒险伙伴"}.get(self.active_game, "农场伙伴")
         cfg["CoopPersona"] = (str(cfg.get("CoopPersona") or "").strip() or default_persona)[:32]
         cfg["CoopPersonaRole"] = str(cfg.get("CoopPersonaRole") or "").strip()[:70]
         cfg["CoopPersonaStyle"] = str(cfg.get("CoopPersonaStyle") or "").strip()[:100]
@@ -781,20 +806,36 @@ class WebUIState:
         tmp.replace(p)
         return {"ok": True, "removed": removed}
 
-    def _bridge_client(self):
+    def _connection_path(self, game_id: str) -> Path:
+        if game_id == "minecraft":
+            return self.mc_connection_file
+        if game_id == "dont-starve-together":
+            return self.dst_connection_file
+        return self.connection_file
+
+    def _bridge_client(self, game_id: str = "stardew-valley", timeout: float = 6.5):
         if SidekickClient is None:
             raise RuntimeError("game_sidekick SDK not available")
-        if not self.connection_file.is_file():
-            raise FileNotFoundError(f"No Game Sidekick connection file found at {self.connection_file}")
-        return SidekickClient.from_file(self.connection_file)
+        conn = self._connection_path(game_id)
+        if not conn.is_file():
+            raise FileNotFoundError(f"No Game Sidekick connection file found at {conn}")
+        return SidekickClient.from_file(conn, timeout=timeout)
 
     def live_snapshot(self, after_event: int = 0, game: str = "") -> dict[str, Any]:
         auto_summon = bool(self.read_config().get("CoopAutoSummon", True))
         game_id = self.resolve_game_id(game)
         dst_online = bool(self.dst_bridge is not None and self.dst_bridge.is_connected())
+        mc_game = {"id": "minecraft", "name": "我的世界 (Minecraft)", "connected": False}
+        if game_id != "minecraft" and self.mc_connection_file.is_file():
+            try:
+                caps = self._bridge_client("minecraft", timeout=0.4).capabilities()
+                mc_game["connected"] = caps.get("game_id") == "minecraft" and bool(caps.get("ready"))
+            except (OSError, ValueError, KeyError):
+                pass
         games_meta = [
             {"id": "stardew-valley", "name": "星露谷物语"},
             {"id": "dont-starve-together", "name": "饥荒联机版", "connected": dst_online},
+            mc_game,
         ]
         if game_id == "dont-starve-together" and self.dst_bridge is not None:
             obs = self.dst_bridge.observe()
@@ -815,10 +856,16 @@ class WebUIState:
                 ],
             }
         try:
-            cli = self._bridge_client()
+            cli = self._bridge_client(game_id)
             obs = cli.observe()
             evs = cli.events(after=after_event, limit=30)
             gd = obs.get("game_data") if isinstance(obs, dict) else None
+            if game_id == "minecraft":
+                if obs.get("game_id") != "minecraft":
+                    raise ValueError("Minecraft connection file points to another game")
+                mc_game["connected"] = bool(obs.get("ready"))
+                return {"connected": mc_game["connected"], "game_id": game_id, "games": games_meta,
+                        "observe": obs, "events": evs, "permission_specs": (gd or {}).get("permission_specs", [])}
             if isinstance(gd, dict) and isinstance(gd.get("auto_summon"), bool):
                 auto_summon = gd["auto_summon"]
             return {
@@ -840,8 +887,10 @@ class WebUIState:
 
     def set_auto_summon(self, body: dict[str, Any]) -> dict[str, Any]:
         enabled = bool(body.get("enabled"))
-        self._persist_auto_summon(enabled)
         game_id = self.resolve_game_id(str(body.get("game") or ""))
+        if game_id == "minecraft":
+            return {"ok": False, "game_id": game_id, "error": "unsupported_op"}
+        self._persist_auto_summon(enabled)
         live_synced = False
         if game_id == "dont-starve-together" and self.dst_bridge is not None:
             res = self.dst_bridge.control({"op": "set_auto_summon", "enabled": enabled})
@@ -867,8 +916,8 @@ class WebUIState:
         if game_id == "dont-starve-together" and self.dst_bridge is not None:
             return self.dst_bridge.control({"op": "summon", "peer_name": b.get("peer_name")})
         try:
-            cli = self._bridge_client()
-            return cli.control("summon")
+            cli = self._bridge_client(game_id)
+            return cli.control("summon", peer_name=b.get("peer_name")) if game_id == "minecraft" else cli.control("summon")
         except Exception as e:
             return {
                 "command_status": "rejected",
@@ -880,7 +929,7 @@ class WebUIState:
         game_id = self.resolve_game_id(str(body.get("game") or ""))
         if game_id == "dont-starve-together" and self.dst_bridge is not None:
             return self.dst_bridge.control(body)
-        cli = self._bridge_client()
+        cli = self._bridge_client(game_id)
         return cli.control(
             str(body["op"]),
             peer_id=body.get("peer_id"),
@@ -889,18 +938,20 @@ class WebUIState:
             key=body.get("key"),
             enabled=body.get("enabled"),
             gold_limit=body.get("gold_limit"),
+            **({"command_id": body.get("command_id")} if game_id == "minecraft" else {}),
         )
 
     def live_chat(self, body: dict[str, Any]) -> dict[str, Any]:
         game_id = self.resolve_game_id(str(body.get("game") or ""))
         if game_id == "dont-starve-together" and self.dst_bridge is not None:
             return self.dst_bridge.chat(body)
-        cli = self._bridge_client()
+        cli = self._bridge_client(game_id)
         return cli.chat(
             str(body["text"]),
             mode=str(body.get("mode") or "chat"),
             peer_id=body.get("peer_id"),
             peer_name=body.get("peer_name"),
+            **({"command_id": body.get("command_id")} if game_id == "minecraft" else {}),
         )
 
     # ---------- Voice (TTS & STT & Smart Voice Command Dispatch) ----------
@@ -1166,7 +1217,7 @@ class WebUIState:
                 obs = (
                     self.dst_bridge.observe()
                     if game_id == "dont-starve-together" and self.dst_bridge is not None
-                    else self._bridge_client().observe()
+                    else self._bridge_client(game_id).observe()
                 )
             except (OSError, ValueError):
                 # With no bridge observation, the configured/default target still applies.
@@ -1203,7 +1254,7 @@ class WebUIState:
 
     def ai_integration_info(self, game: str = "") -> dict[str, Any]:
         mcp_script = (REPO_ROOT / "sdk" / "mcp" / "server.py").resolve()
-        conn_path = self.dst_connection_file if self.resolve_game_id(game) == "dont-starve-together" else self.connection_file
+        conn_path = self._connection_path(self.resolve_game_id(game))
         return {
             "python_executable": sys.executable,
             "mcp_server_path": str(mcp_script),
@@ -1309,7 +1360,7 @@ def make_handler(state: WebUIState, port: int):
                         self._send_json(200, state.dst_bridge.receipt(sub[len("receipts/"):]))
                     else:
                         self._send_json(404, {"error": "not_found"})
-                elif path == "/api/integration":
+                elif path in ("/api/integration", "/api/ai-integration"):
                     self._send_json(200, state.ai_integration_info((qs.get("game") or [""])[0]))
                 else:
                     self._send_json(404, {"error": "not_found"})
@@ -1362,13 +1413,13 @@ def make_handler(state: WebUIState, port: int):
                     self._send_json(200, state.test_memory_provider(str(body.get("endpoint") or "")))
                 elif path == "/api/memories/delete":
                     self._send_json(200, state.delete_local_memory(str(body.get("file") or ""), int(body.get("index", -1))))
-                elif path == "/api/live/control":
+                elif path in ("/api/live/control", "/api/control"):
                     self._send_json(200, state.live_control(body))
                 elif path == "/api/live/summon":
                     self._send_json(200, state.summon_partner(body))
                 elif path == "/api/live/auto-summon":
                     self._send_json(200, state.set_auto_summon(body))
-                elif path == "/api/live/chat":
+                elif path in ("/api/live/chat", "/api/chat"):
                     self._send_json(200, state.live_chat(body))
                 elif path == "/api/adapter/dont-starve-together/sync" and state.dst_bridge is not None:
                     expected = state._dst_expected_token()
@@ -1420,10 +1471,11 @@ def create_server(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Game Sidekick Local Web Configuration & Always-On Voice Hub")
-    parser.add_argument("--game", choices=("auto", "dont-starve-together"),
+    parser.add_argument("--game", choices=("auto", "dont-starve-together", "minecraft"),
                         default="dont-starve-together" if (REPO_ROOT / "mods/game-sidekick-dst/modinfo.lua").is_file() else "auto")
     parser.add_argument("--port", type=int, help="Override the installer's local port (default 6199)")
     parser.add_argument("--mods-dir", default="", help="Path to Mods/Together or Stardew Valley folder")
+    parser.add_argument("--connection-file", type=Path, help="Override the bridge connection file")
     parser.add_argument("--open", action="store_true", help="Open WebUI in default browser")
     parser.add_argument("--voice-only", action="store_true", help="Run always-on background voice/TTS companion without opening a browser")
     parser.add_argument("--no-voice-daemon", action="store_true", help="Disable always-on background voice daemon")
@@ -1431,6 +1483,7 @@ def main() -> None:
     srv, state = create_server(
         args.port,
         Path(args.mods_dir) if args.mods_dir else None,
+        connection_file=args.connection_file,
         start_voice_daemon=not args.no_voice_daemon,
         game=args.game,
     )

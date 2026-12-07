@@ -7,6 +7,7 @@
 config.json
 
 # Build artifacts
+node_modules/
 bin/
 obj/
 *.dll

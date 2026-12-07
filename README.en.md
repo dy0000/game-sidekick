@@ -43,7 +43,8 @@ Game engines and AI orchestration are decoupled via two open loopback protocols 
 | --- | --- | --- | --- |
 | **Stardew Valley** | [`adapters/stardew-valley`](adapters/stardew-valley) | Released (`v0.9.0`) | C# / SMAPI 4.5.2+ (game 1.6.15), 1–3 AI farmhands, F8 panel, cross-day memory; [install & gameplay guide (ZH)](docs/stardew-coop-guide.md) |
 | **Don't Starve Together** | [`adapters/dont-starve-together`](adapters/dont-starve-together) | Released (`v0.5.0`) | Server-side Lua mod (no dual client), 1–4 AI companions, Master/Caves shard transfer, F8 panel & optional local Hub/WebUI; [install & gameplay guide (ZH)](docs/dst-coop-guide.md) |
-| **More Co-op Games** | — | Extensible | Implement `CoopBridge/v1` for Minecraft, Terraria, etc.; see [architecture & checklist](docs/architecture.md) |
+| **Minecraft (Java Edition)** | [`adapters/minecraft`](adapters/minecraft) | Released (`v0.1.0`) | Mod-free Node.js / Mineflayer adapter for LAN & dedicated servers, 1–3 bots with soft-locks, offline survival rules & native `CoopBridge/v1`; [guide (ZH)](docs/minecraft-coop-guide.md) |
+| **More Co-op Games** | — | Extensible | Implement `CoopBridge/v1` for Terraria, etc.; see [architecture & checklist](docs/architecture.md) |
 
 ## Quick Start
 
@@ -76,6 +77,14 @@ See [docs/stardew-coop-guide.md](docs/stardew-coop-guide.md) for full gameplay c
 3. Press **`F8`** for the in-game management panel or **`Y`** to chat / issue `/ai` orders; run `start-webui.bat`, `start-companion.bat`, or `start-voice.bat` for optional LLM chat and voice.
 
 See [docs/dst-coop-guide.md](docs/dst-coop-guide.md) for full commands, Master/Caves shard relay, and uninstall.
+
+### Minecraft Java Edition Adapter (`v0.1.0`)
+
+1. Install [Node.js 20.12+](https://nodejs.org/), extract `GameSidekick-Minecraft-v0.1.0.zip`, and run `install.bat` (or `bash install.sh` on macOS/Linux). API key is optional.
+2. Open a Minecraft Java LAN world or offline-mode local server and run `start-minecraft-sidekick.bat --host 127.0.0.1 --port <port> --owner <your_name>` (no Minecraft mods needed).
+3. Chat in-game using `!ai` / partner names, or launch `start-webui.bat` / `start-voice.bat` / MCP for WebUI and external AI control.
+
+See [docs/minecraft-coop-guide.md](docs/minecraft-coop-guide.md) and [adapters/minecraft/README.md](adapters/minecraft/README.md) for full details.
 
 ## Connect Your AI
 
@@ -132,7 +141,8 @@ flowchart TB
     subgraph Adapters["Game Adapters (Native Execution · Guardrails · Offline Rules)"]
         SDV["Stardew Valley<br/>Together + AgentBridge (C# / SMAPI)"]
         DST["Don't Starve Together<br/>Lua Mod + Local Hub"]
-        More["Minecraft / Terraria / ..."]
+        MC["Minecraft Java<br/>Mineflayer Adapter (Node.js)"]
+        More["Terraria / ..."]
     end
 
     MCP --> CB
@@ -143,6 +153,8 @@ flowchart TB
     MP <--> SDV
     CB <--> DST
     MP <--> DST
+    CB <--> MC
+    MP <--> MC
     CB -.-> More
 ```
 
@@ -152,6 +164,7 @@ flowchart TB
 game-sidekick/
 ├─ adapters/stardew-valley/    # Stardew Valley adapter (mods, installers, tests, live scripts)
 ├─ adapters/dont-starve-together/ # Don't Starve Together adapter (Lua server mod & installers)
+├─ adapters/minecraft/         # Minecraft Java adapter (Mineflayer, CoopBridge/v1, tests & installers)
 ├─ hub/                        # Shared local AI Hub (memory, LLM brain, CoopBridge push bridge)
 ├─ protocol/                   # CoopBridge/v1 and memory-provider/v1 JSON schemas
 ├─ sdk/                        # Zero-dependency Python SDK & MCP stdio server
@@ -168,6 +181,7 @@ game-sidekick/
 - [Pluggable Memory Protocol (ZH)](docs/pluggable-memory.md)
 - [Stardew Valley Adapter Guide (ZH)](docs/stardew-coop-guide.md)
 - [Don't Starve Together Adapter Guide (ZH)](docs/dst-coop-guide.md)
+- [Minecraft Java Adapter Guide (ZH)](docs/minecraft-coop-guide.md)
 
 Run tests:
 
@@ -176,6 +190,7 @@ python -m unittest discover -s hub -v
 python -m unittest discover -s webui -v
 python -m unittest discover -s sdk -v
 python -m unittest discover -s examples/memory-provider-python -v
+node --test adapters/minecraft/tests/*.test.js
 
 DOTNET_ROLL_FORWARD=Major dotnet run --project adapters/stardew-valley/tests/Together.DomainChecks.csproj -- --coop
 ```

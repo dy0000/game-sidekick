@@ -43,7 +43,8 @@
 | --- | --- | --- | --- |
 | **星露谷物语 (Stardew Valley)** | [`adapters/stardew-valley`](adapters/stardew-valley) | 已发布 (`v0.9.0`) | C# / SMAPI 4.5.2+（游戏 1.6.15），支持 1–3 名 AI 农工、F8 面板、跨日记忆；[使用与安装指南](docs/stardew-coop-guide.md) |
 | **饥荒联机版 (Don't Starve Together)** | [`adapters/dont-starve-together`](adapters/dont-starve-together) | 已发布 (`v0.5.0`) | 无需双开客户端的 Lua 服务器 Mod，支持 1–4 名 AI 伙伴、地表/洞穴跨分片、F8 面板与可选本地 Hub/WebUI；[使用与安装指南](docs/dst-coop-guide.md) |
-| **更多联机游戏** | — | 开放扩展 | Minecraft / Terraria 等实现 `CoopBridge/v1` 即可接入，见 [架构与接入清单](docs/architecture.md) |
+| **我的世界 (Minecraft Java)** | [`adapters/minecraft`](adapters/minecraft) | 已发布 (`v0.1.0`) | 无需游戏 Mod 的 Node.js / Mineflayer 联机伙伴，支持局域网与专服、1–3 名 AI 协同软锁、离线生存规则与原生 `CoopBridge/v1`；[使用与安装指南](docs/minecraft-coop-guide.md) |
+| **更多联机游戏** | — | 开放扩展 | Terraria 等联机游戏实现 `CoopBridge/v1` 即可接入，见 [架构与接入清单](docs/architecture.md) |
 
 ## 快速开始
 
@@ -76,6 +77,14 @@
 3. 按 **`F8`** 管理伙伴与权限、按 **`Y`** 直接喊伙伴名字或用 `/ai` 下令；接入大模型与语音可运行 `start-webui.bat` / `start-companion.bat` / `start-voice.bat`。
 
 完整指令、跨洞穴分片说明与一键卸载见 [docs/dst-coop-guide.md](docs/dst-coop-guide.md)。
+
+### 我的世界 Java 版适配器（`v0.1.0`）
+
+1. 确认已安装 [Node.js 20.12+](https://nodejs.org/)，下载解压 `GameSidekick-Minecraft-v0.1.0.zip`（或进入 `adapters/minecraft`）后运行 `install.bat`（macOS / Linux 运行 `bash install.sh`），自动安装纯 JS 依赖（API Key 可留空离线游玩）。
+2. 在《我的世界》Java 版打开「对局域网开放」或本地离线验证专服，运行 `start-minecraft-sidekick.bat --host 127.0.0.1 --port <端口> --owner <你的ID>`，AI 伙伴即直接加入房间，无需装任何 MC 模组。
+3. 在游戏聊天栏输入 `小麦 跟我走` 或 `!ai chop 8` 指挥，也可运行 `start-webui.bat` / `start-voice.bat` 通过 WebUI、语音或 MCP 控制。
+
+完整指令、权限说明与一键卸载见 [docs/minecraft-coop-guide.md](docs/minecraft-coop-guide.md)。
 
 ## 接入你的 AI
 
@@ -132,7 +141,8 @@ flowchart TB
     subgraph Adapters["游戏适配器（原生执行 · 安全护栏 · 离线规则）"]
         SDV["Stardew Valley<br/>Together + AgentBridge (C# / SMAPI)"]
         DST["Don't Starve Together<br/>Lua Mod + Local Hub"]
-        More["Minecraft / Terraria / ..."]
+        MC["Minecraft Java<br/>Mineflayer Adapter (Node.js)"]
+        More["Terraria / ..."]
     end
 
     MCP --> CB
@@ -143,6 +153,8 @@ flowchart TB
     MP <--> SDV
     CB <--> DST
     MP <--> DST
+    CB <--> MC
+    MP <--> MC
     CB -.-> More
 ```
 
@@ -152,6 +164,7 @@ flowchart TB
 game-sidekick/
 ├─ adapters/stardew-valley/    # 星露谷物语适配器（Mod 源码、安装/卸载器、领域测试、联测脚本）
 ├─ adapters/dont-starve-together/ # 饥荒联机版适配器（Lua 服务器 Mod、跨平台安装/卸载器）
+├─ adapters/minecraft/         # 我的世界 Java 版适配器（Mineflayer、CoopBridge/v1、单测与安装器）
 ├─ hub/                        # 多游戏共享本地 AI Hub（记忆、对话与计划、CoopBridge 桥接）
 ├─ protocol/                   # CoopBridge/v1 与 memory-provider/v1 JSON Schema
 ├─ sdk/                        # 零依赖 Python SDK 与 MCP stdio Server
@@ -168,6 +181,7 @@ game-sidekick/
 - [可插拔记忆协议说明](docs/pluggable-memory.md)
 - [星露谷适配器使用说明](docs/stardew-coop-guide.md)
 - [饥荒联机版适配器使用说明](docs/dst-coop-guide.md)
+- [我的世界适配器使用说明](docs/minecraft-coop-guide.md)
 
 运行测试：
 
@@ -176,6 +190,7 @@ python -m unittest discover -s hub -v
 python -m unittest discover -s webui -v
 python -m unittest discover -s sdk -v
 python -m unittest discover -s examples/memory-provider-python -v
+node --test adapters/minecraft/tests/*.test.js
 
 DOTNET_ROLL_FORWARD=Major dotnet run --project adapters/stardew-valley/tests/Together.DomainChecks.csproj -- --coop
 ```

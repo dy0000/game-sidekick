@@ -63,6 +63,89 @@ class WebUITest(unittest.TestCase):
         _, info = self.req("GET", "/api/integration")
         self.assertIn("game-sidekick", info["mcp_config"]["mcpServers"])
 
+    def test_minecraft_live_and_mcp_use_the_registered_bridge(self) -> None:
+        seen = []
+        token = "minecraft-test-token"
+        spec = {"key": "combat", "tier": 3, "default": False, "label": "Combat"}
+        observe = {
+            "protocol": "coop-bridge/v1", "game_id": "minecraft", "ready": True, "session_id": "mc-session",
+            "live_state": {"peers": [{"actor_id": "xiaomai", "name": "XiaoMai", "running": True}]},
+            "game_data": {"permission_specs": [spec]},
+        }
+        events = {"after": 3, "next_cursor": 4, "events": [{"seq": 4, "text": "XiaoMai joined"}]}
+
+        class MockBridge(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def respond(self, payload):
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Authorization"), None))
+                if self.path == "/coop/v1/observe":
+                    self.respond(observe)
+                elif self.path == "/coop/v1/events?after=3&limit=30":
+                    self.respond(events)
+                else:
+                    self.send_error(404)
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((self.path, self.headers.get("Authorization"), body))
+                if self.path == "/coop/v1/control":
+                    self.respond({"command_id": body["command_id"], "command_status": "committed"})
+                elif self.path == "/coop/v1/chat":
+                    self.respond({"ok": True, "actor_id": "xiaomai", "reply": "背包：空"})
+                else:
+                    self.send_error(404)
+
+        bridge = ThreadingHTTPServer(("127.0.0.1", 0), MockBridge)
+        self.addCleanup(bridge.server_close)
+        bridge_thread = threading.Thread(target=bridge.serve_forever, daemon=True)
+        bridge_thread.start()
+        self.addCleanup(bridge.shutdown)
+        conn = Path(self.tmp.name) / "minecraft.json"
+        conn.write_text(json.dumps({
+            "url": f"http://127.0.0.1:{bridge.server_address[1]}", "token": token, "game_id": "minecraft",
+        }), encoding="utf-8")
+        self.state.mc_connection_file = conn
+        self.assertEqual(self.state.resolve_game_id("minecraft"), "minecraft")
+
+        _, live = self.req("GET", "/api/live?game=minecraft&after=3")
+        self.assertTrue(live["connected"])
+        self.assertEqual((live["game_id"], live["observe"], live["events"], live["permission_specs"]),
+                         ("minecraft", observe, events, [spec]))
+        _, receipt = self.req("POST", "/api/live/control", {
+            "game": "minecraft", "peer_id": "xiaomai", "op": "set_perms", "key": "combat",
+            "enabled": False, "command_id": "mc-perms",
+        })
+        self.assertEqual(receipt, {"command_id": "mc-perms", "command_status": "committed"})
+        _, chat = self.req("POST", "/api/live/chat", {
+            "game": "minecraft", "peer_name": "XiaoMai", "text": "bag", "command_id": "mc-chat",
+        })
+        self.assertEqual(chat, {"ok": True, "actor_id": "xiaomai", "reply": "背包：空"})
+        _, info = self.req("GET", "/api/ai-integration?game=minecraft")
+        self.assertTrue(info["connection_file_exists"])
+        self.assertEqual(info["mcp_config"]["mcpServers"]["game-sidekick"]["env"], {"SIDEKICK_CONNECTION": str(conn)})
+        self.assertEqual([path for path, _, _ in seen], [
+            "/coop/v1/observe", "/coop/v1/events?after=3&limit=30",
+            "/coop/v1/observe", "/coop/v1/control", "/coop/v1/observe", "/coop/v1/chat",
+        ])
+        self.assertTrue(all(auth == f"Bearer {token}" for _, auth, _ in seen))
+        self.assertEqual(seen[3][2], {
+            "session_id": "mc-session", "command_id": "mc-perms", "op": "set_perms",
+            "peer_id": "xiaomai", "key": "combat", "enabled": False,
+        })
+        self.assertEqual(seen[5][2], {
+            "session_id": "mc-session", "command_id": "mc-chat", "mode": "chat", "peer_name": "XiaoMai", "text": "bag",
+        })
+
     def test_settings_masking_and_secret_preservation(self) -> None:
         _, saved = self.req("POST", "/api/settings", {
             "base_url": "https://api.deepseek.com",
