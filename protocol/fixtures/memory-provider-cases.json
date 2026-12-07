@@ -1,0 +1,74 @@
+[
+  {
+    "op": "note",
+    "request": {
+      "ns": "shared-fixture:world:companion",
+      "day": 7,
+      "kind": "promise",
+      "text": "Bring oak logs to camp"
+    },
+    "response": {
+      "protocol": "memory-provider/v1",
+      "ok": true
+    }
+  },
+  {
+    "op": "recall",
+    "request": {
+      "ns": "shared-fixture:world:companion",
+      "query": "oak",
+      "day": 7,
+      "planning": true,
+      "limit": 5
+    },
+    "response": {
+      "protocol": "memory-provider/v1",
+      "entries": [
+        {
+          "day": 7,
+          "kind": "promise",
+          "text": "Bring oak logs to camp",
+          "status": "open"
+        }
+      ]
+    }
+  },
+  {
+    "op": "resolve",
+    "request": {
+      "ns": "shared-fixture:world:companion",
+      "match": "oak",
+      "day": 7
+    },
+    "response": {
+      "protocol": "memory-provider/v1",
+      "ok": true
+    }
+  },
+  {
+    "op": "recall",
+    "request": {
+      "ns": "shared-fixture:world:companion",
+      "query": "oak",
+      "day": 7,
+      "planning": true,
+      "limit": 5
+    },
+    "response": {
+      "protocol": "memory-provider/v1",
+      "entries": []
+    }
+  },
+  {
+    "op": "forget",
+    "request": {
+      "ns": "shared-fixture:world:companion",
+      "keyword": "oak"
+    },
+    "response": {
+      "protocol": "memory-provider/v1",
+      "ok": true,
+      "removed": 1
+    }
+  }
+]

@@ -43,6 +43,18 @@ class MemoryProviderServerTest(unittest.TestCase):
             self.post("/memory/v1/note", {"ns": "g:1", "day": 1, "kind": "preference", "text": "test"}, token="")
         self.assertEqual(ctx.exception.code, 401)
 
+    def test_shared_memory_provider_examples(self) -> None:
+        fixture = Path(__file__).resolve().parents[2] / "protocol/fixtures/memory-provider-cases.json"
+        for case in json.loads(fixture.read_text(encoding="utf-8")):
+            result = self.post("/memory/v1/" + case["op"], case["request"])
+            expected = case["response"]
+            if "entries" in expected:
+                self.assertEqual(len(result["entries"]), len(expected["entries"]))
+                for actual_entry, example in zip(result["entries"], expected["entries"]):
+                    self.assertEqual({key: actual_entry[key] for key in example}, example)
+                result = {**result, "entries": expected["entries"]}
+            self.assertEqual(result, expected)
+
     def test_note_recall_resolve_forget_and_namespace_isolation(self) -> None:
         ns_a = "stardew-valley:farm1:host:guest1"
         ns_b = "minecraft:world2:host:guest1"

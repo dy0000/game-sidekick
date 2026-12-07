@@ -140,7 +140,7 @@ flowchart TB
 
     subgraph Adapters["游戏适配器（原生执行 · 安全护栏 · 离线规则）"]
         SDV["Stardew Valley<br/>Together + AgentBridge (C# / SMAPI)"]
-        DST["Don't Starve Together<br/>Lua Mod + Local Hub"]
+        DST["Don't Starve Together<br/>Lua Mod"]
         MC["Minecraft Java<br/>Mineflayer Adapter (Node.js)"]
         More["Terraria / ..."]
     end
@@ -151,12 +151,15 @@ flowchart TB
     MemSvc <--> MP
     CB <--> SDV
     MP <--> SDV
-    CB <--> DST
-    MP <--> DST
+    CB <--> Hub["Local push Hub"]
+    MP <--> Hub
+    DST -->|sync / ACK| Hub
     CB <--> MC
     MP <--> MC
     CB -.-> More
 ```
+
+饥荒的 Lua 模组向本机 Hub 同步。WebUI 默认托管该 Hub；如只需后端，可在仓库或发行包根目录运行 `python -m hub --game dont-starve-together`。
 
 ## 开发与文档
 

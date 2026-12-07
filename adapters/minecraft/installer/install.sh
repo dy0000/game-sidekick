@@ -13,7 +13,7 @@ fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 adapter="$here/adapters/minecraft"
 [[ -f "$adapter/package.json" ]] || adapter="$here/.."
-(cd "$adapter" && npm install --omit=dev --no-package-lock)
+(cd "$adapter" && npm ci --omit=dev)
 
 umask 077
 config="$HOME/.game-sidekick/minecraft"

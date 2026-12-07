@@ -126,7 +126,8 @@
         "command_id": { "type": "string", "minLength": 1, "maxLength": 120 },
         "op": {
           "type": "string",
-          "enum": ["pause", "resume", "set_goal", "advise", "set_perms", "set_budget"]
+          "description": "Core and extension operations. Adapters advertise the subset they implement in capabilities.control_ops.",
+          "enum": ["pause", "resume", "set_goal", "advise", "set_perms", "set_budget", "summon", "dismiss", "stop_all", "set_auto_summon", "set_play_along"]
         },
         "peer_id": { "type": "string" },
         "peer_name": { "type": "string" },
@@ -137,6 +138,7 @@
       }
     },
     "CommandReceipt": {
+      "description": "Repeating a retained command_id returns its current receipt.",
       "type": "object",
       "required": ["protocol", "command_id", "session_id", "command_status"],
       "properties": {
@@ -150,6 +152,86 @@
         "order_id": { "type": "string" },
         "detail": { "type": "string" },
         "at": { "type": "integer" }
+      }
+    },
+    "UnknownReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "command_id", "unknown"],
+      "properties": {
+        "protocol": { "const": "coop-bridge/v1" },
+        "command_id": { "type": "string" },
+        "unknown": { "const": true }
+      }
+    },
+    "ReceiptResponse": {
+      "description": "HTTP 200 response from /coop/v1/receipts/{id}; adapters retain at least the 200 most recent receipts of the current session; older ids may return UnknownReceipt.",
+      "oneOf": [{ "$ref": "#/$defs/CommandReceipt" }, { "$ref": "#/$defs/UnknownReceipt" }]
+    },
+    "ToolDeclaration": {
+      "type": "object",
+      "required": ["name", "description", "parameters"],
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "parameters": { "type": "object" }
+      }
+    },
+    "ToolSpec": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ToolDeclaration",
+          "required": ["permission", "tier"],
+          "properties": { "permission": { "type": "string" }, "tier": { "type": "integer" } }
+        },
+        {
+          "type": "object",
+          "required": ["type", "function"],
+          "properties": { "type": { "const": "function" }, "function": { "$ref": "#/$defs/ToolDeclaration" } }
+        }
+      ]
+    },
+    "ToolsResponse": {
+      "type": "object",
+      "required": ["protocol"],
+      "oneOf": [
+        { "required": ["role"], "oneOf": [{ "required": ["peers"] }, { "required": ["capabilities", "tools"] }] },
+        { "required": ["game_id", "peers", "tools"] }
+      ],
+      "properties": {
+        "protocol": { "const": "coop-bridge/v1" },
+        "game_id": { "type": "string" },
+        "role": { "$ref": "#/$defs/Role" },
+        "capabilities": { "type": "array", "items": { "type": "string" } },
+        "tools": { "type": "array", "items": { "$ref": "#/$defs/ToolSpec" } },
+        "peers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["actor_id", "name"],
+            "oneOf": [{ "required": ["capabilities"] }, { "required": ["tools"] }],
+            "properties": {
+              "actor_id": { "type": "string" },
+              "name": { "type": "string" },
+              "capabilities": { "type": "array", "items": { "type": "string" } },
+              "tools": { "type": "array", "items": { "$ref": "#/$defs/ToolSpec" } },
+              "daily_gold_limit": { "type": "integer" }
+            }
+          }
+        },
+        "permission_specs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "label", "tier", "default"],
+            "properties": {
+              "key": { "type": "string" },
+              "label": { "type": "string" },
+              "tier": { "type": "integer" },
+              "default": { "type": "boolean" }
+            }
+          }
+        }
       }
     },
     "ChatRequest": {

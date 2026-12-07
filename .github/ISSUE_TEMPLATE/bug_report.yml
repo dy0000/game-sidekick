@@ -31,7 +31,7 @@ body:
     id: mod-version
     attributes:
       label: Game Sidekick 版本 / Game Sidekick version
-      placeholder: "0.8.3"
+      placeholder: "x.y.z"
     validations:
       required: true
 

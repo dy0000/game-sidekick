@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { once } from 'node:events'
 import { readFile, mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { BotAgent } from '../src/bot-agent.js'
 import { MinecraftSidekickRuntime } from '../src/runtime.js'
 
 const schema = JSON.parse(await readFile(new URL('../../../protocol/coop-bridge-v1.schema.json', import.meta.url))).$defs
+const packageVersion = JSON.parse(await readFile(new URL('../package.json', import.meta.url))).version
 
 function assertRequired(name, value) {
   for (const field of schema[name].required) assert.ok(Object.hasOwn(value, field), `${name}.${field}`)
@@ -20,6 +24,7 @@ class MockBotAgent extends BotAgent {
   messages = []
 
   async connect() {
+    this.actions.perform = job => new Promise(resolve => job.signal.addEventListener('abort', resolve, { once: true }))
     this.bot = {
       entity: { position: { x: 12.5, y: 64, z: -2.5 } }, game: { dimension: 'overworld' },
       health: 17, food: 15, time: { day: 1, timeOfDay: 1000 }, players: {},
@@ -36,9 +41,6 @@ class MockBotAgent extends BotAgent {
     this.didTick(++this.ticks)
   }
 
-  perform(job) {
-    return new Promise(resolve => job.signal.addEventListener('abort', resolve, { once: true }))
-  }
 }
 
 async function startRuntime(t, options = {}) {
@@ -80,7 +82,7 @@ test('Minecraft CoopBridge discovery, observation, commands, targeting and event
 
   const caps = await request('/capabilities')
   assertRequired('CapabilitiesResponse', caps)
-  assert.equal(caps.version, '0.2.0')
+  assert.equal(caps.version, packageVersion)
   assert.equal(caps.ready, true)
   assert.ok(caps.control_ops.includes('set_perms'))
   const obs = await request('/observe')
@@ -125,7 +127,9 @@ test('Minecraft CoopBridge discovery, observation, commands, targeting and event
   assert.deepEqual(await control('pause-1', 'pause'), paused)
   assert.equal((await request('/observe')).live_state.peers[0].running, true)
   assert.deepEqual(await request('/receipts/pause-1'), paused)
-  assert.equal((await request('/receipts/missing', undefined, 404)).error, 'not_found')
+  assert.deepEqual(await request('/receipts/missing'), {
+    protocol: 'coop-bridge/v1', command_id: 'missing', unknown: true,
+  })
 
   const summon = await control('summon-1', 'summon', { peer_name: 'XiaoShi' })
   assert.equal(summon.command_status, 'committed')
@@ -159,6 +163,13 @@ test('Minecraft CoopBridge discovery, observation, commands, targeting and event
   const end = await request(`/events?after=${cursor}`)
   assert.deepEqual(end.events, [])
   assert.equal(end.next_cursor, cursor)
+})
+
+test('Minecraft CoopBridge passes protocol conformance', { timeout: 15000 }, async t => {
+  const { connectionFile } = await startRuntime(t)
+  const runner = fileURLToPath(new URL('../../../protocol/conformance/run.py', import.meta.url))
+  await promisify(execFile)(process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3'),
+    [runner, '--connection', connectionFile])
 })
 
 test('bots tick without a connected HTTP client', { timeout: 2000 }, async t => {

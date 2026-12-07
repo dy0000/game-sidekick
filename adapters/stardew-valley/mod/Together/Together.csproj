@@ -3,6 +3,8 @@
     <TargetFramework>net6.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <SidekickLab Condition="'$(SidekickLab)' == ''">false</SidekickLab>
+    <DefineConstants Condition="'$(SidekickLab)' == 'true'">$(DefineConstants);SIDEKICK_LAB</DefineConstants>
     <EnableModDeploy>false</EnableModDeploy>
     <EnableHarmony>true</EnableHarmony>
   </PropertyGroup>
@@ -13,4 +15,6 @@
   <ItemGroup><Compile Include="../Shared/CompanionLabor.cs" Link="Shared/CompanionLabor.cs" /></ItemGroup>
   <ItemGroup><Compile Remove="ReusedCropPlanner/**/*.cs" /></ItemGroup>
   <ItemGroup><None Include="third-party/NagiBridge-MIT.txt" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
+  <ItemGroup><Compile Remove="Lab/**/*.cs" /></ItemGroup>
+  <ItemGroup Condition="'$(SidekickLab)' == 'true'"><Compile Include="Lab/**/*.cs" /></ItemGroup>
 </Project>

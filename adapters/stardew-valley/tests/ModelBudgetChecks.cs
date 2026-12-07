@@ -51,7 +51,7 @@ public static class ModelBudgetChecks {
             CheckCacheUsage(Path.Combine(folder,"cache.json"),check);
             ModelRequestBudget.Configure(Path.Combine(folder,"bounded.json"),10000,16000);bool rejected=false;
             using var large=new HttpRequestMessage(HttpMethod.Post,"https://invalid.local"){Content=new StringContent("{\"max_tokens\":3000}")};
-            try{using var reply=ModelRequestBudget.SendAsync(client,large).GetAwaiter().GetResult();}catch(InvalidOperationException e){rejected=e.Message=="daily_model_token_reservation_budget_exceeded";}
+            try{using var reply=ModelRequestBudget.SendAsync(client,large).GetAwaiter().GetResult();}catch(SidekickActionException e){rejected=e.Code=="daily_model_token_reservation_budget_exceeded";}
             check(rejected,"configured finite budget still rejects excessive reservations");
         }finally{Directory.Delete(folder,true);}
     }

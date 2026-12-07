@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -44,8 +45,13 @@ class BridgeClient:
         r.add_header("Authorization", f"Bearer {self.token}")
         if data is not None:
             r.add_header("Content-Type", "application/json")
-        with self.opener.open(r, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        try:
+            with self.opener.open(r, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404 and path in ("/coop-lab", "/coop-lab/status", "/lab/together", "/lab/reset"):
+                raise SystemExit("Stardew lab endpoint unavailable (HTTP 404). Build Together and AgentBridge with -p:SidekickLab=true.") from None
+            raise
 
     def health(self) -> dict | None:
         try:
@@ -57,7 +63,7 @@ class BridgeClient:
         return self.req("GET", "/coop-lab")
 
     def lab(self, action: str, **kwargs) -> dict:
-        return self.req("POST", "/coop-lab", {"action": action, **kwargs}, timeout=10.0)
+        return self.req("POST", "/coop-lab", {"action": action, **kwargs, "session_id": self.req("GET", "/health")["session_id"]}, timeout=10.0)
 
 
 def stage_client(run_root: Path, role: str, port: int, token: str) -> Path:
@@ -291,11 +297,32 @@ def main() -> int:
         sess = obs["session_id"]
         c1 = host.req("POST", "/coop/v1/control", {"session_id": sess, "command_id": "cmd-budget-1", "op": "set_budget", "gold_limit": 300})
         c1_dup = host.req("POST", "/coop/v1/control", {"session_id": sess, "command_id": "cmd-budget-1", "op": "set_budget", "gold_limit": 9999})
-        r1 = host.req("GET", "/coop/v1/receipts/cmd-budget-1")
+        r1 = wait_until(
+            "farmhand acknowledges the budget",
+            lambda: (receipt if (receipt := host.req("GET", "/coop/v1/receipts/cmd-budget-1"))["command_status"] == "committed" else None),
+            timeout=15,
+        )
         r_unk = host.req("GET", "/coop/v1/receipts/nonexistent-cmd")
         record("B02_control_and_idempotent_receipts",
-               c1["command_status"] == "committed" and c1_dup["detail"] == "budget=300" and r1["detail"] == "budget=300" and r_unk.get("unknown") is True,
+               c1["command_status"] == "accepted" and c1["detail"] == "budget=300"
+               and c1_dup["command_id"] == c1["command_id"] and c1_dup["order_id"] == c1["order_id"]
+               and r1["order_id"] == c1["order_id"] and "rejection_code" not in r1
+               and r_unk == {"protocol": "coop-bridge/v1", "command_id": "nonexistent-cmd", "unknown": True},
                {"first": c1, "dup_replay": c1_dup, "queried": r1, "unknown": r_unk})
+
+        bad = host.req("POST", "/coop/v1/control", {"session_id": sess, "command_id": "cmd-unsupported", "op": "not_a_coop_op"})
+        record("B02_unsupported_op",
+               bad["command_status"] == "rejected" and bad["rejection_code"] == "unsupported_op"
+               and "peer_id" not in bad and "order_id" not in bad, bad)
+        for endpoint, payload in (("control", {"op": "pause"}), ("chat", {"text": "test"})):
+            status, response = 200, None
+            try:
+                response = host.req("POST", f"/coop/v1/{endpoint}", {"session_id": sess, **payload})
+            except urllib.error.HTTPError as exc:
+                status, response = exc.code, json.load(exc)
+            record(f"B02_{endpoint}_missing_command_id",
+                   status == 400 and response == {"error": "command_id_required"},
+                   {"status": status, "response": response})
 
         # B03: Chat + Incremental Events cursor
         chat_rec = host.req("POST", "/coop/v1/chat", {"session_id": sess, "command_id": "cmd-chat-1", "mode": "chat", "text": "在忙啥呢？"})
@@ -306,8 +333,15 @@ def main() -> int:
             interval=0.6,
         )
         evs_tail = host.req("GET", f"/coop/v1/events?after={evs['next_cursor']}&limit=50")
+        # Chat is accepted on dispatch and committed once the farmhand acknowledges the order.
+        chat_done = wait_until(
+            "farmhand acknowledges the chat",
+            lambda: (receipt if (receipt := host.req("GET", "/coop/v1/receipts/cmd-chat-1"))["command_status"] == "committed" else None),
+            timeout=15,
+        )
         record("B03_chat_and_incremental_events",
-               chat_rec["command_status"] == "committed" and len(evs["events"]) >= 2 and len(evs_tail["events"]) == 0,
+               chat_rec["command_status"] == "accepted" and chat_done["order_id"] == chat_rec["order_id"]
+               and len(evs["events"]) >= 2 and len(evs_tail["events"]) == 0,
                {"chat_receipt": chat_rec, "event_kinds": [x["kind"] for x in evs["events"]], "next_cursor": evs["next_cursor"], "tail_count": len(evs_tail["events"])})
 
         # B04: Real cross-repo wire test: actual studio StardewBridge + StardewRunner(coop=true) against LIVE Stardew Host!

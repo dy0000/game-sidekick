@@ -1,6 +1,6 @@
 """Prepare and optionally launch an isolated local Host + Farmhand co-op trial.
 
-Builds or reuses Together.dll, prepares separate Mods directories under
+Uses a Together.dll built with -p:SidekickLab=true and prepares separate Mods directories under
 `work/coop-trial/{host,guest}/Mods/Together`, writes explicit Host/Guest
 configs (preserving .env credentials without committing them), and can launch
 both SMAPI clients for LAN (127.0.0.1) verification.
@@ -84,6 +84,9 @@ def main() -> int:
     parser.add_argument("--allow-running-game", action="store_true", help="Allow launching even if another StardewModdingAPI instance is already running")
     args = parser.parse_args()
 
+    # This launcher stages Together directly; it has no HTTP client to detect a lab 404.
+    if not TOGETHER_BIN.is_file() or b"RunCoopLab\x00" not in TOGETHER_BIN.read_bytes():
+        parser.error("Stardew lab build unavailable. Build Together with -p:SidekickLab=true.")
     game_dir = find_game_dir(args.game)
     output_root = args.output.resolve()
     host_mods = stage_role(output_root, "host", args.persona, args.model, not args.no_model, args.trace)

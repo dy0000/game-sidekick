@@ -9,7 +9,7 @@
 Multi-Game Adapters · `CoopBridge/v1` Protocol · Pluggable Memory · Zero-Dep MCP / SDK / WebUI
 
 [![Release](https://img.shields.io/github/v/release/dy0000/game-sidekick)](https://github.com/dy0000/game-sidekick/releases)
-[![CI](https://img.shields.io/github/v/release/dy0000/game-sidekick)](https://github.com/dy0000/game-sidekick/actions/workflows/ci.yml)
+[![CI](https://github.com/dy0000/game-sidekick/actions/workflows/ci.yml/badge.svg)](https://github.com/dy0000/game-sidekick/actions/workflows/ci.yml)
 [![Protocol](https://img.shields.io/badge/Protocol-CoopBridge%2Fv1-2E8B57)](protocol/coop-bridge-v1.schema.json)
 [![MCP](https://img.shields.io/badge/MCP-8%20Tools-7437B8)](sdk/mcp/server.py)
 [![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
@@ -140,7 +140,7 @@ flowchart TB
 
     subgraph Adapters["Game Adapters (Native Execution · Guardrails · Offline Rules)"]
         SDV["Stardew Valley<br/>Together + AgentBridge (C# / SMAPI)"]
-        DST["Don't Starve Together<br/>Lua Mod + Local Hub"]
+        DST["Don't Starve Together<br/>Lua Mod"]
         MC["Minecraft Java<br/>Mineflayer Adapter (Node.js)"]
         More["Terraria / ..."]
     end
@@ -151,12 +151,15 @@ flowchart TB
     MemSvc <--> MP
     CB <--> SDV
     MP <--> SDV
-    CB <--> DST
-    MP <--> DST
+    CB <--> Hub["Local push Hub"]
+    MP <--> Hub
+    DST -->|sync / ACK| Hub
     CB <--> MC
     MP <--> MC
     CB -.-> More
 ```
+
+The DST Lua mod syncs to the local Hub, hosted by WebUI by default. To run just the backend, run `python -m hub --game dont-starve-together` from the repository or extracted release root.
 
 ## Development & Docs
 

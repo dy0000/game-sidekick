@@ -1,4 +1,4 @@
-import { buildOfflineBanter } from './domain.js'
+import { buildOfflineBanter } from './planning.js'
 
 export function validateModelBaseUrl(baseUrl, apiMode = 'chat_completions') {
   const addr = baseUrl.trim()
@@ -7,7 +7,7 @@ export function validateModelBaseUrl(baseUrl, apiMode = 'chat_completions') {
   if (!authority) throw new TypeError('invalid_base_url_scheme')
   const [, scheme, hostPort] = authority
   const url = new URL(addr)
-  if (hostPort.includes('@') || url.username || url.password || url.search || url.hash || /[\\\s]/u.test(addr)) {
+  if (hostPort.includes('@') || url.username || url.password || url.search || url.hash || /[\\\s?#]/u.test(addr)) {
     throw new TypeError('invalid_base_url_components')
   }
   const isLoopback = /^(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(hostPort)
@@ -56,24 +56,27 @@ export class LlmClient {
     const payload = this.apiMode === 'responses'
       ? { model: this.model, instructions, input: text }
       : { model: this.model, messages: [{ role: 'system', content: instructions }, { role: 'user', content: text }] }
+    const options = {
+      method: 'POST', headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload), signal: AbortSignal.timeout(3500), redirect: 'error',
+    }
+    let data
     try {
-      const res = await fetch(this.url, {
-        method: 'POST', headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload), signal: AbortSignal.timeout(3500), redirect: 'error',
-      })
+      const res = await fetch(this.url, options)
       if (!res.ok) {
         await res.body?.cancel()
         return
       }
-      const data = await res.json()
-      const reply = this.apiMode === 'responses'
-        ? data?.output_text || (Array.isArray(data?.output) ? data.output.flatMap(item =>
-          Array.isArray(item?.content) ? item.content.filter(part => part?.type === 'output_text').map(part => part.text) : []).join('\n') : '')
-        : data?.choices?.[0]?.message?.content
-      return typeof reply === 'string' ? reply.trim() : ''
+      data = await res.json()
     } catch (error) {
-      if (error instanceof TypeError || error instanceof SyntaxError || error instanceof DOMException) return
+      if (error.name === 'AbortError' || error.name === 'TimeoutError' ||
+          (error.name === 'TypeError' && error.cause)) return
       throw error
     }
+    const reply = this.apiMode === 'responses'
+      ? data?.output_text || (Array.isArray(data?.output) ? data.output.flatMap(item =>
+        Array.isArray(item?.content) ? item.content.filter(part => part?.type === 'output_text').map(part => part.text) : []).join('\n') : '')
+      : data?.choices?.[0]?.message?.content
+    return typeof reply === 'string' ? reply.trim() : ''
   }
 }

@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -40,6 +41,8 @@ class WebUITest(unittest.TestCase):
     def tearDown(self) -> None:
         self.srv.shutdown()
         self.srv.server_close()
+        for bridge in self.state.push_bridges.values():
+            bridge.close()
         self.tmp.cleanup()
 
     def req(self, method: str, path: str, body: dict | None = None, origin: str | None = None, host: str | None = None):
@@ -62,6 +65,50 @@ class WebUITest(unittest.TestCase):
         self.assertIn("Game Sidekick", html)
         _, info = self.req("GET", "/api/integration")
         self.assertIn("game-sidekick", info["mcp_config"]["mcpServers"])
+
+    def test_games_and_unknown_profile(self) -> None:
+        _, response = self.req("GET", "/api/games")
+        games = {game["id"]: game for game in response["games"]}
+        self.assertEqual(set(games), {"stardew-valley", "dont-starve-together", "minecraft"})
+        self.assertIn("Minecraft", games["minecraft"]["title"])
+        self.assertEqual({spec["key"] for spec in games["minecraft"]["permission_specs"]},
+                         {"gather", "follow", "sleep", "mine", "craft", "store", "combat", "build"})
+        with self.assertRaises(urllib.error.HTTPError) as response:
+            self.req("GET", "/api/live?game=unknown")
+        self.assertEqual(response.exception.code, 400)
+
+    def test_static_assets_stay_under_static_root(self) -> None:
+        self.assertIn("import", self.req("GET", "/static/app.js")[1])
+        for url in ("/static/%2e%2e/server.py", "/static/%2e%2e%5cserver.py", "/static/%00.js"):
+            with self.assertRaises(urllib.error.HTTPError) as invalid:
+                self.req("GET", url)
+            self.assertEqual(invalid.exception.code, 404)
+
+    def test_minecraft_memory_and_settings_use_the_profile_directory(self) -> None:
+        root = Path(self.tmp.name)
+        conn = root / "minecraft.json"
+        conn.write_text(json.dumps({"config_dir": str(root)}), encoding="utf-8")
+        game = "minecraft"
+        self.state.connection_files[game] = conn
+        path = root / "memory.json"
+        note = {"id": "mc-note", "kind": "promise", "content": "Bring oak logs", "created_at": 1, "resolved": True}
+        path.write_text(json.dumps({"notes": [note]}), encoding="utf-8")
+        _, data = self.req("GET", "/api/memories?game=minecraft&q=oak")
+        self.assertEqual(data["files"][0]["entries"][0], {"index": 0, "day": 0, "kind": "promise",
+                                                         "text": "Bring oak logs", "entity": "", "status": "done"})
+        _, saved = self.req("POST", "/api/settings", {"game": game, "config": {"CoopMemoryProvider": "http"}})
+        self.assertEqual(saved["config"]["CoopMemoryProvider"], "http")
+        self.assertEqual(saved["together_dir"], str(root))
+        _, deleted = self.req("POST", "/api/memories/delete", {"game": game, "index": 0, "file": "memory.json"})
+        self.assertEqual(deleted["removed"], note)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"notes": []})
+
+    def test_select_directory_rebinds_dst_memory(self) -> None:
+        directory = self.together_dir.parent / "dst-data"
+        _, settings = self.req("POST", "/api/settings/select-dir", {"game": "dont-starve-together", "dir": str(directory)})
+        bridge = self.state.push_bridges["dont-starve-together"]
+        self.assertEqual(bridge.memory.path.parent, directory / "data" / "memory")
+        self.assertEqual(settings["together_dir"], str(directory))
 
     def test_minecraft_live_and_mcp_use_the_registered_bridge(self) -> None:
         seen = []
@@ -99,6 +146,10 @@ class WebUITest(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 seen.append((self.path, self.headers.get("Authorization"), body))
                 if self.path == "/coop/v1/control":
+                    if (body.get("session_id") != observe["session_id"] or body.get("op") != "set_perms"
+                            or body.get("key") != spec["key"] or type(body.get("enabled")) is not bool):
+                        self.send_error(400, "Invalid Minecraft permission command")
+                        return
                     self.respond({"command_id": body["command_id"], "command_status": "committed"})
                 elif self.path == "/coop/v1/chat":
                     self.respond({"ok": True, "actor_id": "xiaomai", "reply": "背包：空"})
@@ -114,7 +165,7 @@ class WebUITest(unittest.TestCase):
         conn.write_text(json.dumps({
             "url": f"http://127.0.0.1:{bridge.server_address[1]}", "token": token, "game_id": "minecraft",
         }), encoding="utf-8")
-        self.state.mc_connection_file = conn
+        self.state.connection_files["minecraft"] = conn
         self.assertEqual(self.state.resolve_game_id("minecraft"), "minecraft")
 
         _, live = self.req("GET", "/api/live?game=minecraft&after=3")
@@ -122,7 +173,7 @@ class WebUITest(unittest.TestCase):
         self.assertEqual((live["game_id"], live["observe"], live["events"], live["permission_specs"]),
                          ("minecraft", observe, events, [spec]))
         _, receipt = self.req("POST", "/api/live/control", {
-            "game": "minecraft", "peer_id": "xiaomai", "op": "set_perms", "key": "combat",
+            "game": "minecraft", "peer_id": "xiaomai", "op": "set_perms", "key": live["permission_specs"][0]["key"],
             "enabled": False, "command_id": "mc-perms",
         })
         self.assertEqual(receipt, {"command_id": "mc-perms", "command_status": "committed"})
@@ -172,6 +223,42 @@ class WebUITest(unittest.TestCase):
         self.assertFalse(cleared["api_key_set"])
         self.assertEqual(cleared["api_key_masked"], "")
         self.assertNotIn("supersecret", (self.together_dir / ".env").read_text(encoding="utf-8"))
+
+    def test_config_directory_selection_and_corrupt_config(self) -> None:
+        other = self.together_dir.parent / "other"
+        other.mkdir()
+        _, settings = self.req("GET", "/api/settings?" + urllib.parse.urlencode({"dir": str(other)}))
+        self.assertEqual(Path(settings["together_dir"]), self.together_dir)
+        with self.assertRaises(urllib.error.HTTPError) as invalid:
+            self.req("POST", "/api/settings/select-dir", {"dir": str(other)}, origin="https://example.com")
+        self.assertEqual(invalid.exception.code, 403)
+        _, settings = self.req("POST", "/api/settings/select-dir", {"dir": str(other)})
+        self.assertEqual(Path(settings["together_dir"]), other)
+
+        config = other / "config.json"
+        config.write_bytes(b"{ broken")
+        for method, body in (("GET", None), ("POST", {"config": {"Model": "test"}})):
+            with self.assertLogs(webui_server.LOG, level="ERROR"), self.assertRaises(urllib.error.HTTPError) as invalid:
+                self.req(method, "/api/settings", body)
+            self.assertEqual(invalid.exception.code, 500)
+            self.assertIn("config.json", json.load(invalid.exception)["error"])
+        self.assertEqual(config.read_bytes(), b"{ broken")
+
+    def test_dst_auth_rejects_missing_token_and_invalid_connection_file(self) -> None:
+        conn = self.together_dir.parent / "dont-starve-together.json"
+        self.state.connection_files["dont-starve-together"] = conn
+        conn.write_text('{"token":"fixture-token"}', encoding="utf-8")
+        sync = "/api/adapter/dont-starve-together/sync"
+        with self.assertRaises(urllib.error.HTTPError) as invalid:
+            self.req("POST", sync, {"session_id": "fixture"})
+        self.assertEqual(invalid.exception.code, 401)
+        self.assertTrue(self.req("POST", sync, {"session_id": "fixture", "token": "fixture-token"})[1]["ok"])
+
+        conn.write_bytes(b"{ invalid")
+        with self.assertLogs(webui_server.LOG, level="ERROR"), self.assertRaises(urllib.error.HTTPError) as invalid:
+            self.req("POST", sync, {})
+        self.assertEqual(invalid.exception.code, 500)
+        self.assertIn("dont-starve-together.json", json.load(invalid.exception)["error"])
 
     def test_custom_persona_fields_and_bias_validation(self) -> None:
         _, saved = self.req("POST", "/api/settings", {
@@ -237,8 +324,7 @@ class WebUITest(unittest.TestCase):
         (game_root / "Stardew Valley.dll").write_bytes(b"mock")
         (game_root / "Mods" / "Together" / "config.json").write_text(json.dumps({"CoopPersona": "冒险搭子"}), encoding="utf-8")
 
-        import urllib.parse
-        _, loaded = self.req("GET", "/api/settings?dir=" + urllib.parse.quote(str(game_root)))
+        _, loaded = self.req("POST", "/api/settings/select-dir", {"dir": str(game_root)})
         self.assertEqual(Path(loaded["together_dir"]), game_root / "Mods" / "Together")
         self.assertEqual(loaded["config"]["CoopPersona"], "冒险搭子")
 
@@ -260,6 +346,7 @@ class WebUITest(unittest.TestCase):
 
     def test_model_connectivity_endpoint(self) -> None:
         seen_paths: list[str] = []
+        seen_keys: list[str | None] = []
 
         class MockLLM(BaseHTTPRequestHandler):
             def log_message(self, fmt, *args):
@@ -267,6 +354,7 @@ class WebUITest(unittest.TestCase):
 
             def do_POST(self):
                 seen_paths.append(self.path)
+                seen_keys.append(self.headers.get("Authorization"))
                 _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
                 if self.path.endswith("/responses"):
                     body = json.dumps({"output_text": "OK_RESP"}).encode("utf-8")
@@ -283,10 +371,15 @@ class WebUITest(unittest.TestCase):
         t = threading.Thread(target=llm.serve_forever, daemon=True)
         t.start()
         try:
+            saved_url = f"http://localhost:{port}"
+            self.req("POST", "/api/settings", {"base_url": saved_url, "api_key": "saved-key"})
+            with self.assertRaises(urllib.error.HTTPError) as invalid:
+                self.req("POST", "/api/test-model", {"base_url": saved_url + "/v1"})
+            self.assertEqual(invalid.exception.code, 400)
+            self.assertEqual(seen_paths, [])
             _, res_chat = self.req("POST", "/api/test-model", {
-                "base_url": f"http://127.0.0.1:{port}",
+                "base_url": f"HTTP://LOCALHOST:{port}/",
                 "model": "deepseek-flash",
-                "api_key": "sk-test",
                 "api_mode": "chat_completions",
             })
             self.assertTrue(res_chat["ok"])
@@ -303,6 +396,7 @@ class WebUITest(unittest.TestCase):
             self.assertEqual(res_resp["api_mode"], "responses")
             self.assertEqual(res_resp["reply"], "OK_RESP")
             self.assertEqual(seen_paths, ["/chat/completions", "/v1/responses"])
+            self.assertEqual(seen_keys, ["Bearer saved-key", "Bearer sk-test"])
 
             # Saving ModelApiMode persists cleanly
             _, saved = self.req("POST", "/api/settings", {
@@ -487,7 +581,7 @@ class WebUITest(unittest.TestCase):
         bt.start()
         conn_file = Path(self.tmp.name) / "bridge.json"
         conn_file.write_text(json.dumps({"url": f"http://127.0.0.1:{bport}/", "token": "t" * 32}), encoding="utf-8")
-        self.state.connection_file = conn_file
+        self.state.connection_files["stardew-valley"] = conn_file
         try:
             _, r1 = self.req("POST", "/api/voice/dispatch", {"text": "开启钓鱼", "peer_id": "peer1"})
             self.assertTrue(r1["ok"])
@@ -516,42 +610,26 @@ class WebUITest(unittest.TestCase):
 
     def test_dst_voice_commands_reach_the_dst_partner(self) -> None:
         game = "dont-starve-together"
-        bridge = self.state.dst_bridge
+        bridge = self.state.push_bridges["dont-starve-together"]
         sync = {
             "session_id": "dst-voice",
             "world_id": "dst-voice-world",
             "peers": [{"actor_id": "p1", "name": "小麦"}, {"actor_id": "p2", "name": "阿渔"}],
         }
         bridge.handle_game_sync(sync)
-        for spoken, key, enabled, peer_name, peer_id in (
-            ("开启战斗", "combat", True, None, "p1"),
-            ("关闭挖矿", "mine", False, None, "p1"),
-            ("关闭存箱", "store", False, None, "p1"),
-            ("阿渔开启砍树", "chop", True, "阿渔", "p2"),
-        ):
-            with self.subTest(spoken=spoken):
-                body = {"game": game, "text": spoken}
-                if peer_name is None:
-                    body["peer_id"] = peer_id
-                _, result = self.req("POST", "/api/voice/dispatch", body)
-                self.assertEqual(result["intent"].get("target_peer"), peer_name)
-                self.assertEqual(result["receipt"]["command_status"], "accepted")
-                order, = bridge.handle_game_sync(sync)["orders"]
-                self.assertEqual((order["op"], order["peer_id"], order["key"], order["enabled"]),
-                                 ("set_perms", peer_id, key, enabled))
-
-        for spoken in ("一起行动", "各自行动", "回营地", "做饭", "给我 5 个木头", "把物资给我",
-                       "查背包", "背包", "钓鱼", "挖树桩", "今天去哪", "今天去哪儿？", "附近有什么",
-                       "走吧", "换个地方", "算了"):
+        for spoken in ("开启战斗", "关闭挖矿", "关闭存箱", "开启砍树", "一起行动", "各自行动", "回营地",
+                       "做饭", "给我 5 个木头", "把物资给我", "钓鱼", "挖树桩", "今天去哪儿？", "算了"):
             with self.subTest(spoken=spoken):
                 _, result = self.req("POST", "/api/voice/dispatch", {"game": game, "text": "阿渔" + spoken})
+                self.assertEqual(result["intent"]["target_peer"], "阿渔")
                 self.assertEqual(result["receipt"]["command_status"], "accepted")
                 order, = bridge.handle_game_sync(sync)["orders"]
                 self.assertEqual((order["op"], order["peer_id"], order["mode"], order["text"]),
-                                 ("player_chat", "p2", "advice", spoken))
+                                 ("player_chat", "p2", "chat", spoken))
+                sync["acks"] = [{"order_id": order["order_id"], "accepted": True}]
 
     def test_background_voice_daemon_and_wake_word(self) -> None:
-        import voice_daemon as vd
+        from webui import voice_daemon as vd
 
         # Wake word stripping
         self.assertEqual(vd.strip_wake_word("先去浇水", ""), (True, "先去浇水"))

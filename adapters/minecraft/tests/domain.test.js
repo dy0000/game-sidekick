@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import {
-  buildOfflineBanter, buildToolCatalog, ClaimTable, chooseOfflineAction, defaultPermissions,
-  MC_PERMISSION_SPECS, MemoryStore, parseChatCommand, pickAutonomousCraft,
-} from '../src/domain.js'
-import { LlmClient } from '../src/llm.js'
+import { buildOfflineBanter, chooseOfflineAction, pickAutonomousCraft } from '../src/planning.js'
+import { buildToolCatalog, ClaimTable, defaultPermissions, MC_PERMISSION_SPECS } from '../src/permissions.js'
+import { MemoryStore } from '../src/memory.js'
+import { parseChatCommand } from '../src/commands.js'
+import { LlmClient, validateModelBaseUrl } from '../src/llm.js'
 
 async function mockApi(t, respond) {
   const requests = []
@@ -179,6 +179,35 @@ test('memory-provider/v1 roundtrip preserves namespace and cools down after fail
   await memory.note('saved locally during cooldown')
   assert.equal((await memory.recall('cooldown'))[0].content, 'saved locally during cooldown')
   assert.equal(api.requests.length, calls)
+})
+
+const readFixture = async name => JSON.parse(await readFile(new URL(
+  '../../../protocol/fixtures/' + name + '.json', import.meta.url), 'utf8'))
+
+test('HTTP memory provider sends and reads the shared examples', async t => {
+  const cases = await readFixture('memory-provider-cases')
+  const api = await mockApi(t, () => [200, cases[api.requests.length - 1].response])
+  const memory = new MemoryStore({ provider: 'http', endpoint: api.url, namespace: cases[0].request.ns })
+  for (const { op, request, response } of cases) {
+    if (op === 'note') await memory.note(request.text, request)
+    if (op === 'recall') {
+      const notes = await memory.recall(request.query, request)
+      assert.deepEqual(notes.map(note => note.content), response.entries.map(entry => entry.text))
+    }
+    if (op === 'resolve') await memory.resolve(request.match, request)
+    if (op === 'forget') assert.equal(await memory.forget(request.keyword), response.removed)
+    assert.deepEqual(api.requests.at(-1).body, request)
+    assert.equal(api.requests.at(-1).path, '/memory/v1/' + op)
+  }
+})
+
+test('model URL validation agrees with the shared examples', async () => {
+  for (const { name, base_url, api_mode, expected } of await readFixture('model-url-cases')) {
+    if (expected === null) assert.throws(() => validateModelBaseUrl(base_url, api_mode), TypeError, name)
+    else assert.deepEqual(validateModelBaseUrl(base_url, api_mode), {
+      url: expected.url, isLoopback: expected.is_loopback,
+    }, name)
+  }
 })
 
 const snapshot = { connected: true, hp: 9, food: 13, inventory: { oak_log: 4 }, activeJob: 'chop' }

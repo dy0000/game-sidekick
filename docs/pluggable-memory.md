@@ -8,7 +8,7 @@ Game Sidekick 的记忆系统设计为**完全可插拔**，同时守住一条�
 
 ## 一、4 种开箱即用的记忆模式
 
-在适配器配置中（以星露谷 `config.json` 为例）只需切换 3 个字段：
+在适配器配置中（以星露谷 `config.json` 为例）使用以下字段：
 
 ```json
 {
@@ -22,11 +22,13 @@ Game Sidekick 的记忆系统设计为**完全可插拔**，同时守住一条�
 | `CoopMemoryProvider` | 行为说明 | 适用场景 |
 | --- | --- | --- |
 | `"local_json"`（默认） | 本地 4 桶原子写盘 JSON（`preference / promise / find / work_summary`），零外部依赖 | 独立联机开黑、零配置开箱即用 |
-| `"hybrid"`（**外接推荐**） | 写入先落本地 JSON 保证 100% 离线持久化，同时后台异步镜像到外部 HTTP 记忆服务；召回时合并本地 + 外部结果，外部服务宕机时静默退回本地 | 接 Mem0 / 自有 SQLite / 直播工作室 / 跨游戏长期记忆 |
+| `"hybrid"`（**外接推荐**） | 写入先保存本地 JSON，再尝试同步到外部 HTTP 记忆服务；召回合并两侧结果，服务不可用时仍可读本地记录 | 接 Mem0 / 自有 SQLite / 直播工作室 / 跨游戏长期记忆 |
 | `"http"` | 完全委托给外部 `memory-provider/v1` HTTP 服务 | 统一由外部记忆中枢全权托管 |
-| `"none"` | 无状态空实现（`NullSidekickMemory`） | 纯无记忆测试或外部编排 |
+| `"none"` | 关闭记忆的读写 | 纯无记忆测试或外部编排 |
 
 ---
+
+WebUI 会按游戏读取本地记忆：星露谷使用 `data/farmhand/*.json`，饥荒 Hub 使用 `data/memory/*.json`，Minecraft 使用 `memory.json`（内含 `notes`）。三个游戏使用同一组提供方名称。跨语言请求与响应示例见 [memory-provider-cases.json](../protocol/fixtures/memory-provider-cases.json)。
 
 ## 二、4 类结构化记忆桶（防幻觉与防挤压）
 
@@ -56,6 +58,7 @@ Game Sidekick 的记忆系统设计为**完全可插拔**，同时守住一条�
 
 - 鉴权：如配置了 `CoopMemoryTokenFile`，客户端自动附带 `Authorization: Bearer <token>`。
 - 命名空间隔离：`ns` 格式为 `<game_id>:<save_id>:<host_id>:<actor_id>`，天然支持跨游戏分库或按 `actor_id` 跨游戏聚合回忆。
+- 饥荒 Hub 使用 `dont-starve-together:<world_id>:<peer>`。相对 Token 文件路径以配置目录为准；未指定文件时可用 `GAME_SIDEKICK_MEMORY_TOKEN` 或 `MEMORY_PROVIDER_TOKEN`。外部请求失败后暂停请求 15 秒，混合模式继续读写本地记忆。
 - 参考实现：直接查看并运行 [../examples/memory-provider-python/server.py](../examples/memory-provider-python/server.py)（零第三方依赖 SQLite 实现 + 完整单测）。
 
 ### 方式 B：在 C# 适配器内直接实现 `ISidekickMemory`

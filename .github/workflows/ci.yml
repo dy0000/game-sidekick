@@ -38,16 +38,29 @@ jobs:
       - name: Run Minecraft adapter domain & CoopBridge tests
         run: node --test adapters/minecraft/tests/*.test.js
 
+      - name: Check component versions and standalone Hub entry
+        run: |
+          python scripts/check_versions.py
+          python -m hub --help
+
+      - name: Check DST Lua syntax and run Lua unit tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.1
+          find adapters/dont-starve-together scripts/dst-scenarios -name '*.lua' -exec luac5.1 -p {} +
+          lua5.1 adapters/dont-starve-together/tests/run.lua
+
       - name: Validate shell scripts syntax & LF line endings
         run: |
           bash -n adapters/stardew-valley/installer/install.sh
+          bash -n adapters/stardew-valley/installer/uninstall.sh
           bash -n adapters/dont-starve-together/installer/install.sh
           bash -n adapters/dont-starve-together/installer/uninstall.sh
           bash -n adapters/minecraft/installer/install.sh
           bash -n adapters/minecraft/installer/uninstall.sh
           bash -n webui/start-webui.sh
           bash -n webui/start-voice.sh
-          ! grep -U $'\r' adapters/stardew-valley/installer/install.sh adapters/dont-starve-together/installer/install.sh adapters/dont-starve-together/installer/uninstall.sh adapters/minecraft/installer/install.sh adapters/minecraft/installer/uninstall.sh webui/start-webui.sh webui/start-voice.sh
+          ! grep -U $'\r' adapters/stardew-valley/installer/install.sh adapters/stardew-valley/installer/uninstall.sh adapters/dont-starve-together/installer/install.sh adapters/dont-starve-together/installer/uninstall.sh adapters/minecraft/installer/install.sh adapters/minecraft/installer/uninstall.sh webui/start-webui.sh webui/start-voice.sh
 
       - name: Repository hygiene check (no secrets or compiled binaries)
         run: |
@@ -65,7 +78,37 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Run Together.DomainChecks --coop
+      - name: Run all Together.DomainChecks
         env:
           DOTNET_ROLL_FORWARD: Major
-        run: dotnet run --project adapters/stardew-valley/tests/Together.DomainChecks.csproj -- --coop
+        run: dotnet run --project adapters/stardew-valley/tests/Together.DomainChecks.csproj
+
+  windows:
+    name: Windows tests and release packages
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run Python tests and version checks
+        run: |
+          foreach ($suite in "hub", "webui", "sdk", "examples/memory-provider-python") {
+            python -m unittest discover -s $suite -v
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python scripts/check_versions.py
+      - name: Run Minecraft tests
+        run: node --test (Get-ChildItem adapters/minecraft/tests -Filter '*.test.js').FullName
+      - name: Build DST and Minecraft packages
+        shell: powershell
+        run: |
+          scripts/build-release.ps1 -Game dont-starve-together -OutputDir release-out
+          scripts/build-release.ps1 -Game minecraft -OutputDir release-out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-packages
+          path: release-out/*.zip

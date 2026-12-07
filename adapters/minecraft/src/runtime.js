@@ -5,7 +5,10 @@ import { dirname, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { BotAgent } from './bot-agent.js'
 import { CoopBridgeServer, GAME_ID, PROTOCOL } from './bridge.js'
-import { buildOfflineBanter, buildToolCatalog, CHAT_NAMES, ClaimTable, MC_PERMISSION_SPECS, MemoryStore, parseChatCommand, parseOrder } from './domain.js'
+import { buildOfflineBanter } from './planning.js'
+import { buildToolCatalog, ClaimTable, MC_PERMISSION_SPECS } from './permissions.js'
+import { CHAT_NAMES, parseChatCommand, parseOrder } from './commands.js'
+import { MemoryStore } from './memory.js'
 import { LlmClient } from './llm.js'
 
 const HOME_DIR = join(homedir(), '.game-sidekick')
@@ -58,10 +61,13 @@ export function loadConfig(options = {}) {
     model: saved.Model || env.OPENAI_MODEL, apiMode: saved.ModelApiMode || env.OPENAI_API_MODE,
     ...config.llm,
   }
+  const memoryProvider = saved.CoopMemoryProvider ?? 'local_json'
   config.memory = {
-    file: join(configDir, 'memory.json'), endpoint: saved.CoopMemoryProvider === 'remote' || saved.CoopMemoryProvider === 'hybrid'
-      ? saved.CoopMemoryEndpoint : undefined,
+    file: join(configDir, 'memory.json'),
+    provider: memoryProvider,
+    endpoint: saved.CoopMemoryEndpoint,
     token: env.GAME_SIDEKICK_MEMORY_TOKEN || env.MEMORY_PROVIDER_TOKEN,
+    tokenPath: saved.CoopMemoryTokenFile ? resolve(configDir, saved.CoopMemoryTokenFile) : undefined,
     namespace: `minecraft:${config.host}:${config.port}:${config.owner || 'local'}`.slice(0, 160),
     ...config.memory,
   }

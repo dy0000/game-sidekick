@@ -8,7 +8,9 @@ using StardewValley;
 
 namespace StardewAgent;
 
+#if SIDEKICK_LAB
 public interface ITogetherLab {string RunScenario(string json);string RunCoopLab(string json);string GetDiagnostics();}
+#endif
 public interface ITogetherStudio {string GetStudioStatus();string ExecuteStudioCommand(string json);string GetStudioReceipt(string id);}
 public interface ITogetherCoopBridge {
     string GetCoopCapabilities();
@@ -26,7 +28,9 @@ public interface IGameControl {
     string StartAction(string request);
     string PollAction(string id);
     string CancelAction(string id);
+#if SIDEKICK_LAB
     string PrepareLab();
+#endif
     void Reset();
 }
 
@@ -63,7 +67,9 @@ public sealed partial class ModEntry : Mod {
             ApplyPresentation();
             string modId = config.Backend == "squad" ? "ThaliaFawnheart.TheStardewSquad" : "strout.farmtronics";
             api = helper.ModRegistry.GetApi<IGameControl>(modId);
+#if SIDEKICK_LAB
             if (config.EnableLab) Game1.options.pauseWhenOutOfFocus = false;
+#endif
             bool togetherLoaded = helper.ModRegistry.IsLoaded("StardewAgent.Together");
             if (api != null) Monitor.Log("Game control API connected: " + config.Backend, LogLevel.Info);
             else if (togetherLoaded) Monitor.Log("AgentBridge ready for Together / CoopBridge/v1 (optional " + config.Backend + " API not installed).", LogLevel.Info);
@@ -73,6 +79,7 @@ public sealed partial class ModEntry : Mod {
         helper.Events.GameLoop.SaveCreated += (_, _) => ResetSession();
         helper.Events.GameLoop.ReturnedToTitle += (_, _) => ResetSession();
         helper.Events.GameLoop.UpdateTicked += Tick;
+#if SIDEKICK_LAB
         helper.ConsoleCommands.Add("agent_lab", "Initialize fixture in an AgentLab test save only.", (_, _) => {
             try { Monitor.Log(PrepareLab(), LogLevel.Info); } catch (Exception e) { Monitor.Log(e.Message, LogLevel.Error); }
         });
@@ -99,6 +106,7 @@ public sealed partial class ModEntry : Mod {
             SaveGame.Load(args[0]);
             Game1.exitActiveMenu();
         });
+#endif
         try {
             listener = new HttpListener();
             listener.Prefixes.Add($"http://127.0.0.1:{config.Port}/");
@@ -162,8 +170,12 @@ public sealed partial class ModEntry : Mod {
                 var result = await request.Result.Task;
                 await Reply(ctx, result.Status, result.Body);
             }
-        } catch (Exception) {
-            try { await Reply(ctx, 500, "{\"error\":\"request_failed\"}"); } catch { /* Client already disconnected. */ }
+        } catch (Exception ex) when (ex is HttpListenerException or IOException or ObjectDisposedException or OperationCanceledException) {
+            Monitor.LogOnce("AgentBridge HTTP request failed: " + ex.GetType().Name, LogLevel.Warn);
+            try { await Reply(ctx, 500, "{\"error\":\"request_failed\"}"); }
+            catch (Exception replyError) when (replyError is HttpListenerException or IOException or InvalidOperationException) {
+                Monitor.LogOnce("AgentBridge HTTP error reply failed: " + replyError.GetType().Name, LogLevel.Warn);
+            }
         } finally { if (counted) Interlocked.Decrement(ref count); ctx.Response.Close(); }
     }
 
@@ -189,6 +201,9 @@ public sealed partial class ModEntry : Mod {
             if (request.Result.Task.IsCanceled) continue;
             try { request.Result.TrySetResult(Process(request)); }
             catch (JsonException) { request.Result.TrySetResult(new(400, "{\"error\":\"invalid_json\"}")); }
+            catch (Exception ex) when (ex.GetBaseException().Data["coop_bridge_code"] is "command_id_required") {
+                request.Result.TrySetResult(new(400, "{\"error\":\"command_id_required\"}"));
+            }
             catch (Exception ex) { request.Result.TrySetResult(new(409, JsonSerializer.Serialize(new {error = ex.GetBaseException().Message}, Json))); }
         }
     }
@@ -210,11 +225,15 @@ public sealed partial class ModEntry : Mod {
             if(r.Method=="POST"&&r.Path=="/coop/v1/chat")return new(200,together.ExecuteCoopChat(session,r.Body));
             return new(404,"{\"error\":\"unknown_route\"}");
         }
+#if SIDEKICK_LAB
         if(r.Path is "/coop-lab" or "/coop-lab/status") {
             if(!config.EnableLab)throw new InvalidOperationException("coop_lab_requires_enable_lab");
             var together=Helper.ModRegistry.GetApi<ITogetherLab>("StardewAgent.Together")??throw new InvalidOperationException("together_api_missing");
-            return new(200,together.RunCoopLab(r.Path=="/coop-lab/status"||r.Method=="GET"?"{\"action\":\"status\"}":r.Body));
+            if(r.Method=="GET")return new(200,together.RunCoopLab("{\"action\":\"status\"}"));
+            if(r.Method=="POST"&&r.Path=="/coop-lab"){RequireSession(r.Body);return new(200,together.RunCoopLab(r.Body));}
+            return new(404,"{\"error\":\"unknown_route\"}");
         }
+#endif
         if(r.Path.StartsWith("/saves",StringComparison.Ordinal))return ProcessSaveRequest(r);
         if(r.Path.StartsWith("/studio/",StringComparison.Ordinal)) {
             var together=Helper.ModRegistry.GetApi<ITogetherStudio>("StardewAgent.Together")??throw new InvalidOperationException("together_api_missing");
@@ -224,16 +243,15 @@ public sealed partial class ModEntry : Mod {
             if(r.Method=="POST"&&r.Path=="/studio/commands"){RequireSession(r.Body);return StudioReply(together.ExecuteStudioCommand(r.Body));}
             return new(404,"{\"error\":\"unknown_route\"}");
         }
-        if (r.Method == "GET" && r.Path == "/health") return Ok(new {ready = Context.IsWorldReady, api_connected = api != null, session_id = session, protocol = 1, backend = config.Backend, saves_path = config.EnableLab ? Constants.SavesPath : null,
+        if (r.Method == "GET" && r.Path == "/health") return Ok(new {ready = Context.IsWorldReady, api_connected = api != null, session_id = session, protocol = 1, backend = config.Backend,
+#if SIDEKICK_LAB
+            saves_path = config.EnableLab ? Constants.SavesPath : null,
+#else
+            saves_path = (string?)null,
+#endif
             presentation = new {windowed = Game1.options.isCurrentlyWindowed(), width = GameRunner.instance.Window.ClientBounds.Width, height = GameRunner.instance.Window.ClientBounds.Height,
                 music = Game1.options.musicVolumeLevel, sound = Game1.options.soundVolumeLevel, ambient = Game1.options.ambientVolumeLevel, footsteps = Game1.options.footstepVolumeLevel}});
-        if (api == null || !Context.IsWorldReady) return new(503, "{\"error\":\"world_not_ready\"}");
-        if (r.Method == "GET" && r.Path == "/state") {
-            var state = JsonSerializer.Deserialize<Dictionary<string, object>>(api.GetState())!;
-            state["session_id"] = session;
-            return Ok(state);
-        }
-        if (r.Method == "GET" && r.Path == "/map") return new(200, api.GetMap(r.Actor ?? "bot-1"));
+#if SIDEKICK_LAB
         if(r.Path=="/lab/together") {
             if(!config.EnableLab || !Context.IsWorldReady || Game1.player.Name!="AgentLab")throw new InvalidOperationException("isolated_lab_required");
             var together=Helper.ModRegistry.GetApi<ITogetherLab>("StardewAgent.Together")??throw new InvalidOperationException("together_api_missing");
@@ -246,6 +264,16 @@ public sealed partial class ModEntry : Mod {
             if (running.Count > 0) throw new InvalidOperationException("lab_has_active_commands");
             return new(200, PrepareLab());
         }
+#endif
+        if(r.Path is not ("/state" or "/map" or "/commands")&&!r.Path.StartsWith("/commands/",StringComparison.Ordinal))
+            return new(404,"{\"error\":\"unknown_route\"}");
+        if (api == null || !Context.IsWorldReady) return new(503, "{\"error\":\"world_not_ready\"}");
+        if (r.Method == "GET" && r.Path == "/state") {
+            var state = JsonSerializer.Deserialize<Dictionary<string, object>>(api.GetState())!;
+            state["session_id"] = session;
+            return Ok(state);
+        }
+        if (r.Method == "GET" && r.Path == "/map") return new(200, api.GetMap(r.Actor ?? "bot-1"));
         if (r.Method == "POST" && r.Path == "/commands") {
             var studio=Helper.ModRegistry.GetApi<ITogetherStudio>("StardewAgent.Together");
             if(studio!=null){using var status=JsonDocument.Parse(studio.GetStudioStatus());if(status.RootElement.GetProperty("lease_active").GetBoolean()||status.RootElement.GetProperty("running").GetBoolean())throw new InvalidOperationException("together_owns_native_control");}
@@ -275,13 +303,16 @@ public sealed partial class ModEntry : Mod {
         return new(404, "{\"error\":\"unknown_route\"}");
     }
 
+#if SIDEKICK_LAB
     private string PrepareLab() {
         if (!config.EnableLab || api == null) throw new InvalidOperationException("lab_disabled");
+        if (!Context.IsWorldReady || Game1.player.Name != "AgentLab") throw new InvalidOperationException("isolated_lab_required");
         ResetSession();
         // Reset first. Resetting after preparation discarded managed ownership
         // and let default Squad mimic actions compete with the test controller.
         return api.PrepareLab();
     }
+#endif
     private void RequireSession(string body) {
         using var doc = JsonDocument.Parse(body);
         if (doc.RootElement.GetProperty("session_id").GetString() != session) throw new InvalidOperationException("stale_session");

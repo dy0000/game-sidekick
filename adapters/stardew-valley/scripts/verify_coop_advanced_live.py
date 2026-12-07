@@ -45,8 +45,13 @@ class BridgeClient:
         req.add_header("Authorization", f"Bearer {self.token}")
         if data is not None:
             req.add_header("Content-Type", "application/json")
-        with self.opener.open(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        try:
+            with self.opener.open(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404 and path in ("/coop-lab", "/coop-lab/status", "/lab/together", "/lab/reset"):
+                raise SystemExit("Stardew lab endpoint unavailable (HTTP 404). Build Together and AgentBridge with -p:SidekickLab=true.") from None
+            raise
 
     def health(self) -> dict | None:
         try:
@@ -59,7 +64,7 @@ class BridgeClient:
         return self._req("GET", "/coop-lab")
 
     def call(self, action: str, **kwargs) -> dict:
-        return self._req("POST", "/coop-lab", {"action": action, **kwargs}, timeout=10.0)
+        return self._req("POST", "/coop-lab", {"action": action, **kwargs, "session_id": self._req("GET", "/health")["session_id"]}, timeout=10.0)
 
 
 def stage_client(run_root: Path, role: str, port: int, token: str) -> Path:

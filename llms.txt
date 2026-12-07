@@ -15,7 +15,7 @@ Add this to any MCP client (Claude Desktop, Cursor, Windsurf, AstrBot, Antigravi
   }
 }
 ```
-Auto-discovery reads `~/.game-sidekick/stardew-valley.json` (created automatically by `install.bat` / `install.ps1`) or `$SIDEKICK_CONNECTION`. Zero pip dependencies required.
+Auto-discovery reads `~/.game-sidekick/<game>.json`. Set `SIDEKICK_GAME` to `dont-starve-together` or `minecraft` for MCP (default: `stardew-valley`), or use `SIDEKICK_CONNECTION` to specify a file directly. Zero pip dependencies required.
 
 ## 2. Fastest Way in Python (Zero Dependencies)
 ```python
@@ -30,13 +30,17 @@ client.chat("昨天干了什么？")            # Grounded in-game chat
 - `GET /coop/v1/capabilities` — Protocol version, game_id, role (`coop_host` | `coop_partner`), supported ops.
 - `GET /coop/v1/observe` — Authoritative native snapshot (`session_id`, `run_identity`, `live_state.clock/host/peers`, `game_data`).
 - `GET /coop/v1/tools` — Authorized capability/tool list filtered by host's live permission matrix.
-- `POST /coop/v1/control` — Whitelisted idempotent control (`session_id`, `command_id`, `op`: `pause|resume|set_goal|advise|set_perms|set_budget`).
-- `GET /coop/v1/receipts/{command_id}` — Idempotent receipt query (`committed` | `rejected` | `unknown: true`). Always query before retrying after timeout!
-- `POST /coop/v1/chat` — In-game chat (`mode`: `chat|advice|remember|forget`).
+- `POST /coop/v1/control` — Idempotent control. Send `session_id`, `command_id`, and an `op` from the adapter's `capabilities.control_ops`.
+- `GET /coop/v1/receipts/{command_id}` — HTTP 200 with the current command receipt or `{"protocol":"coop-bridge/v1","command_id":"…","unknown":true}`. Adapters retain at least the 200 most recent receipts of the current session. Query before retrying; reuse the same command ID for the same operation in the same session.
+- `POST /coop/v1/chat` — In-game chat (requires `command_id`; `mode`: `chat|advice|remember|forget`).
 - `GET /coop/v1/events?after=<seq>&limit=50` — Incremental verified events (`milestone`, `highlight`, `alert`, `peer_chat`, `peer_online`, `order_ack`, `usage`).
 
+Core ops: `pause, resume, set_goal, advise, set_perms, set_budget`. Extensions: `summon, dismiss, stop_all, set_auto_summon, set_play_along`. An unsupported op is rejected with `rejection_code: "unsupported_op"`. A missing or empty command ID on control or chat returns HTTP 400 `{"error":"command_id_required"}`. Optional receipt strings are omitted when absent.
+
+Don't Starve Together clients use the connection file URL, which includes `/adapters/dont-starve-together`. The Lua mod syncs to the Hub hosted by WebUI or started with `python -m hub --game dont-starve-together`.
+
 ## 4. Pluggable Memory Protocol (memory-provider/v1)
-Set `CoopMemoryProvider` in `Mods/Together/config.json` to `"local_json"` (default), `"hybrid"` (recommended for external memory), `"http"`, or `"none"`.
+Set `CoopMemoryProvider` in the selected game’s `config.json` to `"local_json"` (default), `"hybrid"` (recommended for external memory), `"http"`, or `"none"`.
 Implement 4 loopback POST endpoints (see `protocol/memory-provider-v1.schema.json` and `examples/memory-provider-python/server.py`):
 - `POST /memory/v1/note`
 - `POST /memory/v1/recall`

@@ -2,7 +2,7 @@
 
 Drop into Claude Desktop, Cursor, Windsurf, AstrBot, or any MCP-compatible AI host
 with zero `pip install` dependencies. Auto-discovers ~/.game-sidekick/stardew-valley.json
-(or SIDEKICK_CONNECTION).
+(or selects another game via SIDEKICK_GAME, or a file via SIDEKICK_CONNECTION).
 """
 from __future__ import annotations
 
@@ -14,9 +14,11 @@ from typing import Any
 
 # Allow running directly as `python sdk/mcp/server.py`
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-from game_sidekick import SidekickClient  # noqa: E402
+from game_sidekick import SidekickClient, __version__  # noqa: E402
 
-SERVER_INFO = {"name": "game-sidekick", "version": "0.9.0"}
+SERVER_INFO = {"name": "game-sidekick", "version": __version__}
+SCHEMA_PATH = Path(__file__).resolve().parents[2] / "protocol" / "coop-bridge-v1.schema.json"
+CONTROL_OPS = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))["$defs"]["ControlRequest"]["properties"]["op"]["enum"]
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -77,12 +79,12 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "sidekick_control",
-        "description": "Send a whitelisted idempotent control command to an AI sidekick: pause, resume, set_goal, advise, set_perms, or set_budget.",
+        "description": "Send an idempotent control command. Use sidekick_capabilities to see which operations the adapter implements.",
         "inputSchema": {
             "type": "object",
             "required": ["op"],
             "properties": {
-                "op": {"type": "string", "enum": ["pause", "resume", "set_goal", "advise", "set_perms", "set_budget"]},
+                "op": {"type": "string", "enum": CONTROL_OPS},
                 "peer_name": {"type": "string"},
                 "text": {"type": "string"},
                 "key": {"type": "string", "description": "Permission key for set_perms (e.g. harvest, mining, fishing, spending, festival, planting, clear_light)."},
@@ -200,13 +202,20 @@ def main() -> None:
             continue
         try:
             msg = json.loads(line)
-        except Exception:
-            continue
-        resp = handle_rpc(msg)
+        except json.JSONDecodeError:
+            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+        else:
+            if not isinstance(msg, dict):
+                print(json.dumps({"jsonrpc": "2.0", "id": None,
+                                  "error": {"code": -32600, "message": "Invalid Request"}}), flush=True)
+                continue
+            resp = handle_rpc(msg)
         if resp is not None:
             sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
             sys.stdout.flush()
 
 
 if __name__ == "__main__":
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
     main()

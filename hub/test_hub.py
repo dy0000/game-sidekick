@@ -1,6 +1,7 @@
 """Automated tests for the shared multi-game AI Hub and Don't Starve Together adapter."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import sys
 import tempfile
@@ -18,7 +19,10 @@ sys.path.insert(0, str(REPO_ROOT / "sdk" / "python"))
 
 from game_sidekick import SidekickClient
 from hub import PushAdapterBridge, SidekickBrain, SidekickMemoryStore
-from hub.brain import parse_dst_offline_directive
+from hub.games import dont_starve_together as dst
+from hub.llm import validate_model_base_url
+from hub.memory import MIRROR
+from protocol.conformance.run import run as check_conformance
 from webui import server as webui_server
 
 
@@ -26,9 +30,7 @@ class HubAndDstAdapterTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
+        self.addCleanup(self.tmp.cleanup)
 
     def test_four_bucket_memory_persistence_and_corrupt_recovery(self) -> None:
         mem_path = self.root / "dst-world1.json"
@@ -56,49 +58,98 @@ class HubAndDstAdapterTest(unittest.TestCase):
         self.assertFalse(bad_mem.durable)
         self.assertEqual(bad_mem.recall("任何事"), [])
 
-    def test_dst_offline_activity_switches(self) -> None:
-        for command, expected in (
-            ("一起行动", "follow"), ("各自行动", "free"), ("自由活动", "free"),
-            ("开启战斗", "combat"), ("关闭战斗", "combat_off"), ("做一锅肉丸", "cook"),
-            ("建火坑", "build:firepit"), ("帮我建个冷火坑", "build:coldfirepit"),
-            ("建一本", "build:researchlab"), ("造个烹饪锅", "build:cookpot"),
-            ("别建火坑", None),
-        ):
-            with self.subTest(command=command):
-                self.assertEqual(parse_dst_offline_directive(command)[0], expected)
+    def test_dst_memory_provider_modes_against_reference_server(self) -> None:
+        spec = importlib.util.spec_from_file_location("memory_provider", REPO_ROOT / "examples/memory-provider-python/server.py")
+        provider = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(provider)
+        token = "test-memory-token"
+        server, store = provider.create_server("127.0.0.1", 0, self.root / "memory.db", token)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(store.close)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        (self.root / "memory.key").write_text(json.dumps({"token": token}), encoding="utf-8")
+        cfg = {"CoopMemoryProvider": "http", "CoopMemoryTokenFile": "memory.key",
+               "CoopMemoryEndpoint": f"http://127.0.0.1:{server.server_address[1]}"}
+        bridge = PushAdapterBridge(profile=dst, version=dst.installed_version,
+                                   data_dir=self.root / "data", config_loader=lambda: (cfg, {}))
+        heartbeat = {"world_id": "forest", "clock": {"day": 2}}
+        bridge.handle_game_sync({**heartbeat, "events": [
+            {"id": "summary", "kind": "work_summary", "actor_id": "mai", "text": "Built a fire pit"},
+        ]})
+        MIRROR.submit(lambda: None).result(timeout=5)
+        ns = "dont-starve-together:forest:mai"
+        self.assertEqual(store.recall(ns, "fire pit", day=2)[0]["text"], "Built a fire pit")
+        with bridge._lock:
+            book = bridge._peer_book_locked("mai")
+            other = bridge._peer_book_locked("yu")
+        self.assertEqual(book.recall("fire pit", current_day=2)[0]["Text"], "Built a fire pit")
+        self.assertEqual(other.recall("fire pit", current_day=2), [])
+        self.assertFalse(book.path.exists())
+        self.assertEqual(book.forget("fire pit"), 1)
 
-    def test_dst_offline_supply_and_work_commands(self) -> None:
-        brain = SidekickBrain(game_id="dont-starve-together",
-                             memory=SidekickMemoryStore(self.root / "supplies.json"),
-                             config_loader=lambda: ({"CoopUseModel": False}, {"OPENAI_BASE_URL": "http://localhost:1234"}))
-        commands = {
-            "查背包": "bag", "背包": "bag", "看看你包里": "bag", "你有什么？": "bag", "包里有什么？": "bag",
-            "把木头给我": "give:log:0", "给我木头": "give:log:0", "给我 5 个木头": "give:log:5",
-            "把石头给我": "give:rocks:0", "给我 200 个齿轮": "give:gears:99", "给我 pondfish": "give:pondfish:0",
-            "把东西给我": "give:all:0", "把物资给我": "give:all:0", "交出物资": "give:all:0",
-            "钓鱼": "fish", "去钓鱼": "fish", "挖树桩": "dig", "铲树桩": "dig",
-            "建火坑": "build:firepit",
-            "今天去哪": "outing:propose", "今天去哪儿？": "outing:propose", "附近有什么": "outing:propose",
-            "走吧": "outing:accept", "换个地方": "outing:change", "算了": "outing:cancel",
-        }
-        for command, directive in commands.items():
-            with self.subTest(command=command):
-                result = brain.respond_chat(user_text=command, mode="chat", partner_name="小麦", world_snapshot={})
-                self.assertEqual(result["directive"], directive)
-                self.assertFalse(result["used_model"])
-                if directive == "bag" or directive.startswith("outing:"):
-                    self.assertEqual(result["reply"], "")  # The partner replies from the live world.
+        cases = json.loads((REPO_ROOT / "protocol/fixtures/memory-provider-cases.json").read_text(encoding="utf-8"))
+        example = SidekickMemoryStore(self.root / "provider-example.json", provider="http",
+                                      endpoint=cfg["CoopMemoryEndpoint"], token=token, namespace=cases[0]["request"]["ns"])
+        for case in cases:
+            op, req, expected = case["op"], case["request"], case["response"]
+            if op == "note":
+                self.assertIsNotNone(example.note(req["day"], req["kind"], req["text"]))
+            elif op == "recall":
+                entries = example.recall(req["query"], current_day=req["day"], limit=req["limit"], planning=req["planning"])
+                self.assertEqual([(entry["Day"], entry["Kind"], entry["Text"]) for entry in entries],
+                                 [(entry["day"], entry["kind"], entry["text"]) for entry in expected["entries"]])
+            elif op == "resolve":
+                self.assertEqual(example.resolve_promise(req["match"]), expected["ok"])
+            elif op == "forget":
+                self.assertEqual(example.forget(req["keyword"]), expected["removed"])
+        self.assertFalse(example.path.exists())
+
+        cfg.update(CoopMemoryProvider="hybrid", CoopMemoryTokenFile="")
+        with patch.dict("os.environ", {"GAME_SIDEKICK_MEMORY_TOKEN": token}):
+            bridge.handle_game_sync(heartbeat)
+        with bridge._lock:
+            book = bridge._peer_book_locked("mai")
+        book.note(2, "preference", "Keep flint")
+        MIRROR.submit(lambda: None).result(timeout=5)
+        self.assertEqual(store.recall(ns, "flint", day=2)[0]["text"], "Keep flint")
+        self.assertTrue(book.path.is_file())
+        offline = SidekickMemoryStore(book.path, provider="hybrid", endpoint=cfg["CoopMemoryEndpoint"],
+                                     namespace=ns, token="wrong-token")
+        with self.assertLogs("hub.memory", level="WARNING") as failures:
+            self.assertEqual(offline.recall("flint", current_day=2)[0]["Text"], "Keep flint")
+            self.assertEqual(offline.recall("flint", current_day=2)[0]["Text"], "Keep flint")
+        self.assertEqual(len(failures.output), 1)
+
+        cfg["CoopMemoryProvider"] = "none"
+        bridge.handle_game_sync(heartbeat)
+        with bridge._lock:
+            disabled = bridge._peer_book_locked("mai")
+        self.assertIsNone(disabled.note(2, "preference", "Keep no notes"))
+        self.assertEqual(disabled.recall("flint", current_day=2), [])
+
+    def test_shared_model_urls(self) -> None:
+        cases = json.loads((REPO_ROOT / "protocol/fixtures/model-url-cases.json").read_text(encoding="utf-8"))
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                if case["expected"] is None:
+                    with self.assertRaises(ValueError):
+                        validate_model_base_url(case["base_url"], case["api_mode"])
+                else:
+                    expected = case["expected"]
+                    self.assertEqual(validate_model_base_url(case["base_url"], case["api_mode"]),
+                                     (expected["url"], expected["is_loopback"]))
 
     def test_brain_offline_and_mock_llm_chat(self) -> None:
         mem = SidekickMemoryStore(self.root / "brain.json")
-        # 1. Offline zero-key deterministic directive parsing + memory commands
+        # 1. Offline chat is delegated to Lua; memory commands stay in the Hub
         brain_off = SidekickBrain(
-            game_id="dont-starve-together",
+            profile=dst,
             memory=mem,
             config_loader=lambda: ({"CoopUseModel": False, "CoopPersona": "生存伙伴"}, {}),
         )
         r_chop = brain_off.respond_chat(user_text="去附近多砍点木头", mode="chat", partner_name="小麦", world_snapshot={"clock": {"day": 2}})
-        self.assertEqual(r_chop["directive"], "chop")
+        self.assertIsNone(r_chop["directive"])
         self.assertFalse(r_chop["used_model"])
 
         r_rem = brain_off.respond_chat(user_text="别吃我的大肉干", mode="remember", partner_name="小麦", world_snapshot={"clock": {"day": 2}})
@@ -131,7 +182,7 @@ class HubAndDstAdapterTest(unittest.TestCase):
         t.start()
         try:
             brain_on = SidekickBrain(
-                game_id="dont-starve-together",
+                profile=dst,
                 memory=mem,
                 config_loader=lambda: (
                     {"CoopUseModel": True, "Model": "deepseek-chat", "CoopMaxModelCallsPerDay": 10},
@@ -148,7 +199,7 @@ class HubAndDstAdapterTest(unittest.TestCase):
 
     def test_model_chooses_chat_and_plan_directives(self) -> None:
         brain = SidekickBrain(
-            game_id="dont-starve-together",
+            profile=dst,
             memory=SidekickMemoryStore(self.root / "brain.json"),
             config_loader=lambda: ({"CoopUseModel": True, "CoopMaxModelCallsPerDay": 0},
                                    {"OPENAI_BASE_URL": "http://127.0.0.1:1234"}),
@@ -173,7 +224,7 @@ class HubAndDstAdapterTest(unittest.TestCase):
                  ("outing:propose:pond", "outing:propose:pond"), ("follow", None), ("outing:accept", None))
         cases = [("chat", *chat) for chat in chats] + [("plan", "dawn", *plan) for plan in plans]
         for mode, message, directive, expected in cases:
-            with self.subTest(directive=directive, mode=mode), patch.object(brain, "_call_llm") as model:
+            with self.subTest(directive=directive, mode=mode), patch("hub.brain.call_llm") as model:
                 model.return_value = json.dumps({"directive": directive, "reply": "我已经想好了。"})
                 result = brain.respond_chat(user_text=message, mode=mode, partner_name="小麦", world_snapshot={})
                 sent = json.loads(model.call_args.args[-1])
@@ -181,17 +232,17 @@ class HubAndDstAdapterTest(unittest.TestCase):
                 self.assertEqual(result, {"directive": expected, "reply": "我已经想好了。", "used_model": True})
 
         for error in (OSError("unreachable"), '{"directive":'):
-            with self.subTest(error=error), patch.object(brain, "_call_llm") as model:
+            with self.subTest(error=error), patch("hub.brain.call_llm") as model:
                 if isinstance(error, OSError):
                     model.side_effect = error
                 else:
                     model.return_value = error
                 result = brain.respond_chat(user_text="建火坑", mode="chat", partner_name="小麦", world_snapshot={})
-                self.assertEqual((result["directive"], result["used_model"]), ("build:firepit", False))
+                self.assertEqual((result["directive"], result["used_model"]), (None, False))
 
     def test_model_configured_and_advertised_in_game_sync(self) -> None:
         cfg, env = {}, {}
-        bridge = PushAdapterBridge(game_id="dont-starve-together", version="0.3.0", data_dir=self.root,
+        bridge = PushAdapterBridge(profile=dst, version=dst.installed_version, data_dir=self.root,
                                    config_loader=lambda: (cfg, env))
         for enabled, variables, expected in (
             (True, {}, False),
@@ -211,14 +262,14 @@ class HubAndDstAdapterTest(unittest.TestCase):
         env = {}
         book = SidekickMemoryStore(self.root / "plan.json")
         book.note(1, "preference", "先补营地木材")
-        brain = SidekickBrain(game_id="dont-starve-together", memory=book, config_loader=lambda: (cfg, env))
+        brain = SidekickBrain(profile=dst, memory=book, config_loader=lambda: (cfg, env))
         scene = {"clock": {"day": 1, "season": "spring"}, "companion": {"wetness": 23, "supplies": {"log": 1}}}
         silent = {"reply": "", "directive": None, "used_model": False}
 
         def ask(mode="plan"):
             return brain.respond_chat(mode=mode, user_text="dawn", partner_name="小麦", world_snapshot=scene)
 
-        with patch.object(brain, "_call_llm", return_value='{"directive":"chop","reply":""}') as model:
+        with patch("hub.brain.call_llm", return_value='{"directive":"chop","reply":""}') as model:
             self.assertEqual(ask(), silent)
             cfg["CoopUseModel"] = True
             self.assertEqual(ask(), silent)
@@ -241,7 +292,7 @@ class HubAndDstAdapterTest(unittest.TestCase):
     def test_dst_zero_model_budget_is_unlimited(self) -> None:
         cfg = {"CoopUseModel": True, "CoopMaxModelCallsPerDay": 0}
         brain = SidekickBrain(
-            game_id="dont-starve-together", memory=SidekickMemoryStore(self.root / "unlimited.json"),
+            profile=dst, memory=SidekickMemoryStore(self.root / "unlimited.json"),
             config_loader=lambda: (cfg, {"OPENAI_BASE_URL": "http://127.0.0.1:1234"}),
         )
 
@@ -249,7 +300,7 @@ class HubAndDstAdapterTest(unittest.TestCase):
             return brain.respond_chat(user_text="天亮了", mode=mode, partner_name="小麦",
                                       world_snapshot={"clock": {"day": day}})["used_model"]
 
-        with patch.object(brain, "_call_llm", return_value='{"reply":"早啊","directive":"none"}'):
+        with patch("hub.brain.call_llm", return_value='{"reply":"早啊","directive":"none"}'):
             self.assertTrue(all(ask(mode) for _ in range(15) for mode in ("plan", "chat")))
             cfg["CoopMaxModelCallsPerDay"] = 30
             self.assertFalse(ask("chat"))  # Unlimited calls still count toward a newly applied limit.
@@ -257,21 +308,23 @@ class HubAndDstAdapterTest(unittest.TestCase):
 
     def test_auto_plan_sync_skips_silent_orders(self) -> None:
         cfg = {"CoopUseModel": False}
-        bridge = PushAdapterBridge(game_id="dont-starve-together", version="0.3.0", data_dir=self.root,
+        bridge = PushAdapterBridge(profile=dst, version=dst.installed_version, data_dir=self.root,
                                    config_loader=lambda: (cfg, {"OPENAI_BASE_URL": "http://127.0.0.1:1234"}))
         sync = {"session_id": "dst", "peers": [{"actor_id": "partner", "name": "小麦"}]}
         bridge.handle_game_sync(sync)
         event = {"kind": "auto_plan", "peer_id": "partner", "reason": "dawn", "turn": 7}
 
-        # Run the worker inline to assert the exact orders on the next heartbeat.
-        with patch("hub.push_bridge.threading.Thread") as worker, patch.object(
-            bridge.brain, "_call_llm", return_value='{"directive":"mine","reply":""}'
-        ):
-            def run_reply():
-                call = worker.call_args.kwargs
-                call["target"](*call["args"])
+        # Use the real reply worker and wait for each submitted task before the next heartbeat.
+        def wait_for_reply(fn, item):
+            future = submit(fn, item)
+            future.result(timeout=5)
+            return future
 
-            worker.return_value.start.side_effect = run_reply
+        submit = bridge._replies.submit
+        self.addCleanup(bridge.close)
+        with patch.object(bridge._replies, "submit", side_effect=wait_for_reply), patch(
+            "hub.brain.call_llm", return_value='{"directive":"mine","reply":""}'
+        ):
             bridge.handle_game_sync({**sync, "events": [event]})
             self.assertEqual(bridge.handle_game_sync(sync)["orders"], [])
             cfg["CoopUseModel"] = True
@@ -283,15 +336,34 @@ class HubAndDstAdapterTest(unittest.TestCase):
                                                         "text": "把木头给我", "turn": 8, "caller_userid": "KU_asker"}]})
             order, = bridge.handle_game_sync(sync)["orders"]
             self.assertEqual((order["mode"], order["turn"], order["caller_userid"]), ("chat", 8, "KU_asker"))
+            cfg["CoopUseModel"] = False
+            bridge.handle_game_sync({**sync, "events": [{"kind": "host_chat", "peer_id": "partner",
+                                                        "text": "建火坑", "turn": 9}]})
+            order, = bridge.handle_game_sync(sync)["orders"]
+            self.assertEqual((order["mode"], order["directive"], order["fallback_text"]), ("chat", "", "建火坑"))
+
+
+    def test_dst_chat_accepts_studio_request_without_session_id(self) -> None:
+        bridge = PushAdapterBridge(profile=dst, version=dst.installed_version, data_dir=self.root,
+                                   config_loader=lambda: ({}, {}))
+        self.addCleanup(bridge.close)
+        sync = {"session_id": "dst-session", "peers": [{"actor_id": "partner", "name": "小麦"}]}
+        bridge.handle_game_sync(sync)
+        request = {"command_id": "studio-chat", "peer_id": "partner", "text": "你好"}
+        receipt = bridge.chat(request)
+        self.assertEqual(receipt["command_status"], "accepted")
+        self.assertEqual(receipt["session_id"], sync["session_id"])
+        bridge.handle_game_sync({**sync, "acks": [{"order_id": receipt["order_id"], "accepted": True}]})
+        self.assertEqual(bridge.chat(request), bridge.receipt(receipt["command_id"]))
 
     def test_dst_sync_webui_and_sdk_full_roundtrip(self) -> None:
         together_dir = self.root / "Together"
         together_dir.mkdir(parents=True, exist_ok=True)
         srv, state = webui_server.create_server(port=0, together_dir=together_dir)
-        state.dst_connection_file = self.root / "dont-starve-together.json"
+        state.connection_files[dst.GAME_ID] = self.root / "dont-starve-together.json"
         token = "a" * 32
         port = srv.server_address[1]
-        state.dst_connection_file.write_text(json.dumps({
+        state.connection_files[dst.GAME_ID].write_text(json.dumps({
             "protocol": "coop-bridge/v1",
             "game_id": "dont-starve-together",
             "url": f"http://127.0.0.1:{port}/adapters/dont-starve-together",
@@ -336,9 +408,10 @@ class HubAndDstAdapterTest(unittest.TestCase):
             }, auth_token=token)
             self.assertTrue(sync1["ok"])
             self.assertEqual(sync1["orders"], [])
+            check_conformance(f"http://127.0.0.1:{port}/adapters/dont-starve-together", token)
 
             # 2. Verify standard Python SDK SidekickClient talks to DST seamlessly!
-            cli = SidekickClient.from_file(state.dst_connection_file)
+            cli = SidekickClient.from_file(state.connection_files[dst.GAME_ID])
             obs = cli.observe()
             self.assertEqual(obs["game_id"], "dont-starve-together")
             self.assertTrue(obs["ready"])
@@ -351,6 +424,7 @@ class HubAndDstAdapterTest(unittest.TestCase):
             perm_res = post_json("/api/live/control", {
                 "game": "dont-starve-together",
                 "op": "set_perms",
+                "command_id": "permission-toggle",
                 "peer_id": "dst_partner_1",
                 "key": "combat",
                 "enabled": True,
@@ -361,6 +435,7 @@ class HubAndDstAdapterTest(unittest.TestCase):
                 "game": "dont-starve-together",
                 "peer_id": "dst_partner_1",
                 "mode": "chat",
+                "command_id": "test-chat",
                 "text": "去多采点草和浆果",
             })
             self.assertEqual(chat_res["command_status"], "accepted")
@@ -371,27 +446,39 @@ class HubAndDstAdapterTest(unittest.TestCase):
                 "world_id": "world_abc",
                 "clock": {"day": 3, "season": "autumn", "phase": "dusk", "date": "第 3 天 · 秋 · 黄昏"},
                 "peers": obs["live_state"]["peers"],
-                "acks": [{"order_id": perm_res["order_id"], "accepted": True, "detail": "combat=开"}],
             }, auth_token=token)
             ops = [o["op"] for o in sync2["orders"]]
             self.assertEqual(ops, ["summon", "set_perms", "player_chat"])
             self.assertEqual(sync2["orders"][2]["peer_id"], "dst_partner_1")
 
-            # 5. Receipt transitions to committed after DST ACK
+            heartbeat = {"session_id": "dst-sess-1", "world_id": "world_abc", "peers": obs["live_state"]["peers"]}
+            path = "/api/adapter/dont-starve-together/sync"
+            self.assertEqual(post_json(path, heartbeat, token)["orders"], sync2["orders"])
+            after_ack = post_json(path, {**heartbeat, "acks": [
+                {"order_id": perm_res["order_id"], "accepted": True, "detail": "combat=开"},
+            ]}, token)
+            self.assertEqual([o["op"] for o in after_ack["orders"]], ["summon", "player_chat"])
             rec = cli.receipt(perm_res["command_id"])
             self.assertEqual(rec["command_status"], "committed")
             self.assertEqual(rec["detail"], "combat=开")
+            self.assertEqual(cli.set_perm("combat", True, peer_id="dst_partner_1",
+                                          command_id=perm_res["command_id"]), rec)
 
             # 6. Auto-detect in WebUI /api/live switches to DST when DST is online
             with opener.open(f"http://127.0.0.1:{port}/api/live", timeout=5) as resp:
                 live = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(live["game_id"], "dont-starve-together")
             self.assertTrue(live["connected"])
+            with patch("hub.push_bridge.time.monotonic", return_value=state.push_bridges[dst.GAME_ID]._last_sync_at + 121):
+                self.assertEqual(post_json(path, heartbeat, token)["orders"], [])
+            self.assertEqual(cli.receipt(chat_res["command_id"])["rejection_code"], "order_timeout")
+            self.assertTrue(any(e["data"].get("command_id") == chat_res["command_id"] and e["kind"] == "alert"
+                                for e in cli.events()["events"]))
         finally:
             srv.shutdown()
             srv.server_close()
 
-    def test_dst_lua_mod_files_present_and_balanced(self) -> None:
+    def test_dst_lua_mod_files_present(self) -> None:
         mod_root = REPO_ROOT / "adapters" / "dont-starve-together" / "mod" / "game-sidekick-dst"
         required = [
             "modinfo.lua",
@@ -411,13 +498,6 @@ class HubAndDstAdapterTest(unittest.TestCase):
         for rel in required:
             p = mod_root / rel
             self.assertTrue(p.is_file(), f"Missing DST Lua file: {rel}")
-            text = p.read_text(encoding="utf-8")
-            self.assertEqual(text.count("{"), text.count("}"), f"Unbalanced braces in {rel}")
-            self.assertEqual(text.count("("), text.count(")"), f"Unbalanced parens in {rel}")
-            self.assertEqual(text.count("["), text.count("]"), f"Unbalanced brackets in {rel}")
-            # Ensure scripts/* never rely on modmain-only GLOBAL table
-            if rel.startswith("scripts/"):
-                self.assertNotIn("GLOBAL.", text, f"scripts/* must not reference GLOBAL. directly: {rel}")
 
 
     def test_dst_peer_banter_single_exchange_cooldown_and_gates(self) -> None:
@@ -431,8 +511,8 @@ class HubAndDstAdapterTest(unittest.TestCase):
             "CoopPeerBanterIntervalSeconds": 60.0,
         }
         bridge = PushAdapterBridge(
-            game_id="dont-starve-together",
-            version="0.5.1",
+            profile=dst,
+            version=dst.installed_version,
             data_dir=Path(self.tmp.name) / "banter-data",
             config_loader=lambda: (cfg, {}),
             banter_interval_s=60.0,
@@ -497,7 +577,8 @@ class HubAndDstAdapterTest(unittest.TestCase):
         self.assertEqual(bridge.observe()["game_data"]["peer_banter_count"], 1)
 
         # Queue a player command before draining sync: player order must be delivered ahead of banter
-        bridge.chat({"peer_id": "dst_partner_1", "text": "过来", "mode": "chat"})
+        chat = bridge.chat({"peer_id": "dst_partner_1", "text": "过来", "mode": "chat",
+                            "session_id": base_payload["session_id"], "command_id": "banter-interrupt"})
         sync2 = bridge.handle_game_sync(base_payload)
         ops = [(o["op"], o.get("mode"), o.get("peer_id"), o.get("turn")) for o in sync2["orders"]]
         self.assertEqual(ops[0][0], "player_chat")
@@ -508,7 +589,7 @@ class HubAndDstAdapterTest(unittest.TestCase):
         self.assertEqual(banter_orders[0]["directive"], "mine")
 
         # Cooldown + anti-loop: subsequent syncs within 60s never trigger a 3rd turn
-        sync3 = bridge.handle_game_sync(base_payload)
+        sync3 = bridge.handle_game_sync({**base_payload, "acks": [{"order_id": chat["order_id"], "accepted": True}]})
         time.sleep(0.05)
         self.assertEqual(sync3["orders"], [])
         self.assertEqual(bridge.observe()["game_data"]["peer_banter_count"], 1)
@@ -527,10 +608,13 @@ class HubAndDstAdapterTest(unittest.TestCase):
         mem = SidekickMemoryStore(Path(self.tmp.name) / "banter-llm-mem.json")
         calls: list[dict[str, object]] = []
 
-        class StubBrain(SidekickBrain):
-            def _call_llm(self, url, api_key, api_mode, model, system_prompt, user_text):
-                calls.append(json.loads(user_text))
-                return json.dumps({"reply": "你先砍树，我去挖石头。", "directive": "mine"}, ensure_ascii=False)
+        def complete(url, api_mode, api_key, model, system_prompt, user_text):
+            calls.append(json.loads(user_text))
+            return json.dumps({"reply": "你先砍树，我去挖石头。", "directive": "mine"}, ensure_ascii=False)
+
+        model = patch("hub.brain.call_llm", side_effect=complete)
+        model.start()
+        self.addCleanup(model.stop)
 
         speaker = {
             "actor_id": "p1", "name": "小麦", "activity": "autonomous", "active_job": "自主求生",
@@ -545,7 +629,7 @@ class HubAndDstAdapterTest(unittest.TestCase):
         clock = {"day": 1, "phase": "day"}
 
         # With limit=1 (proactive cap=0), proactive banter falls back locally without calling LLM
-        brain_reserved = StubBrain(game_id="dont-starve-together", config_loader=lambda: (cfg, {"DEEPSEEK_API_KEY": "sk-test"}), memory=mem)
+        brain_reserved = SidekickBrain(profile=dst, config_loader=lambda: (cfg, {"DEEPSEEK_API_KEY": "sk-test"}), memory=mem)
         reply_r, dir_r, used_r = brain_reserved.respond_peer_banter(
             speaker=speaker, partner=partner, clock=clock, memory=mem
         )

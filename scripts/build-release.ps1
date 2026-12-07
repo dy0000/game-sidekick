@@ -1,83 +1,182 @@
 ﻿param(
-    [Parameter(Mandatory=$true)][string]$GamePath,
-    [string]$Dotnet = "dotnet",
+    [Parameter(Mandatory=$true)]
+    [ValidateSet("stardew-valley", "dont-starve-together", "minecraft")]
+    [string]$Game,
     [string]$OutputDir = "",
+    [string]$GamePath = "",
+    [string]$Dotnet = "dotnet",
     [string]$SmapiZip = ""
 )
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$sdvDir = Join-Path $repoRoot "adapters\stardew-valley"
+$adapter = Join-Path $repoRoot "adapters\$Game"
 if (-not $OutputDir) { $OutputDir = Join-Path $repoRoot "release-out" }
+$OutputDir = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir))
+$utf8 = [Text.UTF8Encoding]::new($false)
+$bom = [Text.UTF8Encoding]::new($true)
 
-$manifest = Get-Content (Join-Path $sdvDir "mod\Together\manifest.json") -Raw | ConvertFrom-Json
-$version = $manifest.Version
+function Clear-Stage([string]$Path) {
+    if (Test-Path -LiteralPath $Path) {
+        $item = Get-Item -LiteralPath $Path -Force
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $item.Parent.FullName.TrimEnd([char]92, [char]47) -ne $OutputDir.TrimEnd([char]92, [char]47)) {
+            throw "Invalid release staging directory: $Path"
+        }
+        [IO.Directory]::Delete($item.FullName, $true)
+    }
+}
 
-Write-Host "Building Together & AgentBridge v$version ..." -ForegroundColor Cyan
-& $Dotnet build (Join-Path $sdvDir "mod\Together\Together.csproj") -c Release "-p:GamePath=$GamePath" -p:EnableModDeploy=false -p:EnableModZip=false --nologo
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& $Dotnet build (Join-Path $sdvDir "mod\AgentBridge\AgentBridge.csproj") -c Release "-p:GamePath=$GamePath" -p:EnableModDeploy=false -p:EnableModZip=false --nologo
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+function Write-Launcher([string]$Name, [string]$Content) {
+    $eol = if ($Name.EndsWith(".bat")) { "`r`n" } else { "`n" }
+    [IO.File]::WriteAllText((Join-Path $stage $Name), ($Content -replace '\r?\n', $eol) + $eol, $utf8)
+}
 
-$stage = Join-Path $OutputDir "GameSidekick-StardewValley-v$version"
-if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-New-Item -ItemType Directory -Force "$stage\Mods\Together\third-party", "$stage\Mods\AgentBridge", "$stage\hub", "$stage\sdk\python", "$stage\sdk\mcp", "$stage\webui" | Out-Null
+function Stage-Shared {
+    foreach ($file in @(
+        "hub/__init__.py", "hub/memory.py", "hub/brain.py", "hub/push_bridge.py",
+        "hub/__main__.py", "hub/http_server.py", "hub/llm.py",
+        "hub/games/__init__.py", "hub/games/dont_starve_together.py",
+        "webui/server.py", "webui/games.py", "webui/voice_daemon.py", "webui/index.html",
+        "sdk/python/game_sidekick.py", "sdk/mcp/server.py", "mcp.example.json",
+        "protocol/coop-bridge-v1.schema.json"
+    )) {
+        $destination = Join-Path $stage $file
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+        Copy-Item -LiteralPath (Join-Path $repoRoot $file) -Destination $destination
+    }
+    Copy-Item -LiteralPath (Join-Path $repoRoot "webui/static") -Destination (Join-Path $stage "webui") -Recurse
 
-# Stage Together
-Copy-Item (Join-Path $sdvDir "mod\Together\bin\Release\net6.0\Together.dll") "$stage\Mods\Together\Together.dll" -Force
-Copy-Item (Join-Path $sdvDir "mod\Together\manifest.json") "$stage\Mods\Together\manifest.json" -Force
-Copy-Item (Join-Path $sdvDir "mod\Together\third-party\*.txt") "$stage\Mods\Together\third-party\" -Force
-Copy-Item (Join-Path $sdvDir "examples\coop-farmhand.example.json") "$stage\Mods\Together\config.json" -Force
-"DEEPSEEK_API_KEY=your_api_key_here`nDEEPSEEK_BASE_URL=https://api.deepseek.com`n" | Set-Content "$stage\Mods\Together\.env.example" -Encoding UTF8
+    foreach ($verb in "install", "uninstall") {
+        $source = Join-Path $adapter "installer/$verb"
+        Copy-Item -LiteralPath "$source.bat" -Destination $stage
+        [IO.File]::WriteAllText((Join-Path $stage "$verb.ps1"), [IO.File]::ReadAllText("$source.ps1"), $bom)
+        $shell = [IO.File]::ReadAllText("$source.sh") -replace "`r`n", "`n"
+        [IO.File]::WriteAllText((Join-Path $stage "$verb.sh"), $shell, $utf8)
+    }
 
-# Stage AgentBridge
-Copy-Item (Join-Path $sdvDir "mod\AgentBridge\bin\Release\net6.0\AgentBridge.dll") "$stage\Mods\AgentBridge\AgentBridge.dll" -Force
-Copy-Item (Join-Path $sdvDir "mod\AgentBridge\manifest.json") "$stage\Mods\AgentBridge\manifest.json" -Force
+    $bat = @'
+@echo off
+chcp 65001 >nul
+py -3 -c "import sys; assert sys.version_info >= (3, 10)" >nul 2>&1
+if errorlevel 1 goto try_python
+py -3 "%~dp0webui\server.py" --game __GAME__ __ARGS__ %*
+exit /b %errorlevel%
+:try_python
+python -c "import sys; assert sys.version_info >= (3, 10)" >nul 2>&1
+if errorlevel 1 goto missing
+python "%~dp0webui\server.py" --game __GAME__ __ARGS__ %*
+exit /b %errorlevel%
+:missing
+echo [错误] 本地控制台需要 Python 3.10 或更新版本。
+exit /b 1
+'@
+    $sh = @'
+#!/usr/bin/env bash
+set -eu
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for runtime in python3 python; do
+  if "$runtime" -c 'import sys; assert sys.version_info >= (3, 10)' 2>/dev/null; then
+    exec "$runtime" "$here/webui/server.py" --game __GAME__ __ARGS__ "$@"
+  fi
+done
+echo "本地控制台需要 Python 3.10 或更新版本。" >&2
+exit 1
+'@
+    $launchers = [ordered]@{ "start-webui" = "--open"; "start-voice" = "--voice-only" }
+    if ($Game -eq "dont-starve-together") { $launchers["start-companion"] = "--no-voice-daemon" }
+    foreach ($entry in $launchers.GetEnumerator()) {
+        Write-Launcher ($entry.Key + ".bat") ($bat.Replace("__GAME__", $Game).Replace("__ARGS__", $entry.Value))
+        Write-Launcher ($entry.Key + ".sh") ($sh.Replace("__GAME__", $Game).Replace("__ARGS__", $entry.Value))
+    }
+}
 
-# Stage one-click installer & uninstaller (Windows + macOS/Linux) + local WebUI + AI SDK + MCP + docs
-Copy-Item (Join-Path $sdvDir "installer\install.bat") "$stage\install.bat" -Force
-Copy-Item (Join-Path $sdvDir "installer\install.ps1") "$stage\install.ps1" -Force
-Copy-Item (Join-Path $sdvDir "installer\uninstall.bat") "$stage\uninstall.bat" -Force
-Copy-Item (Join-Path $sdvDir "installer\uninstall.ps1") "$stage\uninstall.ps1" -Force
-$utf8NoBom = New-Object System.Text.UTF8Encoding $false
-$installSh = ([System.IO.File]::ReadAllText((Join-Path $sdvDir "installer\install.sh"), $utf8NoBom)) -replace "`r`n", "`n"
-[System.IO.File]::WriteAllText("$stage\install.sh", $installSh, $utf8NoBom)
-$uninstallSh = ([System.IO.File]::ReadAllText((Join-Path $sdvDir "installer\uninstall.sh"), $utf8NoBom)) -replace "`r`n", "`n"
-[System.IO.File]::WriteAllText("$stage\uninstall.sh", $uninstallSh, $utf8NoBom)
-Copy-Item (Join-Path $repoRoot "hub\__init__.py") "$stage\hub\" -Force
-Copy-Item (Join-Path $repoRoot "hub\memory.py") "$stage\hub\" -Force
-Copy-Item (Join-Path $repoRoot "hub\brain.py") "$stage\hub\" -Force
-Copy-Item (Join-Path $repoRoot "hub\push_bridge.py") "$stage\hub\" -Force
-Copy-Item (Join-Path $repoRoot "webui\server.py") "$stage\webui\server.py" -Force
-Copy-Item (Join-Path $repoRoot "webui\voice_daemon.py") "$stage\webui\voice_daemon.py" -Force
-Copy-Item (Join-Path $repoRoot "webui\index.html") "$stage\webui\index.html" -Force
-$webuiBat = "@echo off`r`nchcp 65001 >nul`r`necho Starting Game Sidekick WebUI & Always-On Voice Hub at http://127.0.0.1:6199 ...`r`nwhere py >nul 2>&1`r`nif %errorlevel%==0 (`r`n  py -3 `"%~dp0webui\server.py`" --port 6199 --open`r`n  goto :done`r`n)`r`npython --version >nul 2>&1`r`nif %errorlevel%==0 (`r`n  python `"%~dp0webui\server.py`" --port 6199 --open`r`n  goto :done`r`n)`r`necho [错误] 未检测到 Python 3，请先从 https://www.python.org/downloads/ 安装 Python 3（勾选 Add to PATH）。`r`n:done`r`npause`r`n"
-[System.IO.File]::WriteAllText("$stage\start-webui.bat", $webuiBat, (New-Object System.Text.UTF8Encoding $false))
-$voiceBat = "@echo off`r`nchcp 65001 >nul`r`necho Starting Game Sidekick Always-On Background Voice & TTS Companion (No browser needed)...`r`nwhere py >nul 2>&1`r`nif %errorlevel%==0 (`r`n  py -3 `"%~dp0webui\server.py`" --port 6199 --voice-only`r`n  goto :done`r`n)`r`npython --version >nul 2>&1`r`nif %errorlevel%==0 (`r`n  python `"%~dp0webui\server.py`" --port 6199 --voice-only`r`n  goto :done`r`n)`r`necho [错误] 未检测到 Python 3，请先从 https://www.python.org/downloads/ 安装 Python 3（勾选 Add to PATH）。`r`n:done`r`npause`r`n"
-[System.IO.File]::WriteAllText("$stage\start-voice.bat", $voiceBat, (New-Object System.Text.UTF8Encoding $false))
-$webuiSh = "#!/usr/bin/env bash`nset -euo pipefail`nSCRIPT_DIR=`"`$(cd `"`$(dirname `"`${BASH_SOURCE[0]}`")`"` && pwd)`"`necho `"Starting Game Sidekick WebUI & Always-On Voice Hub at http://127.0.0.1:6199 ...`"`nif command -v python3 >/dev/null 2>&1; then`n  exec python3 `"`$SCRIPT_DIR/webui/server.py`" --port 6199 --open `"`$@`"`nelif command -v python >/dev/null 2>&1; then`n  exec python `"`$SCRIPT_DIR/webui/server.py`" --port 6199 --open `"`$@`"`nelse`n  echo `"[错误] 未检测到 Python 3，请先安装 Python 3 后再运行。`" >&2`n  exit 1`nfi`n"
-[System.IO.File]::WriteAllText("$stage\start-webui.sh", $webuiSh, (New-Object System.Text.UTF8Encoding $false))
-$voiceSh = "#!/usr/bin/env bash`nset -euo pipefail`nSCRIPT_DIR=`"`$(cd `"`$(dirname `"`${BASH_SOURCE[0]}`")`"` && pwd)`"`necho `"Starting Game Sidekick Always-On Voice & TTS Companion ...`"`nif command -v python3 >/dev/null 2>&1; then`n  exec python3 `"`$SCRIPT_DIR/webui/server.py`" --port 6199 --voice-only `"`$@`"`nelif command -v python >/dev/null 2>&1; then`n  exec python `"`$SCRIPT_DIR/webui/server.py`" --port 6199 --voice-only `"`$@`"`nelse`n  echo `"[错误] 未检测到 Python 3，请先安装 Python 3 后再运行。`" >&2`n  exit 1`nfi`n"
-[System.IO.File]::WriteAllText("$stage\start-voice.sh", $voiceSh, (New-Object System.Text.UTF8Encoding $false))
-Copy-Item (Join-Path $repoRoot "sdk\python\game_sidekick.py") "$stage\sdk\python\game_sidekick.py" -Force
-Copy-Item (Join-Path $repoRoot "sdk\mcp\server.py") "$stage\sdk\mcp\server.py" -Force
-Copy-Item (Join-Path $repoRoot "mcp.example.json") "$stage\mcp.example.json" -Force
-Copy-Item (Join-Path $repoRoot "docs\stardew-coop-guide.md") "$stage\使用说明.md" -Force
-Copy-Item (Join-Path $repoRoot "llms.txt") "$stage\llms.txt" -Force
+switch ($Game) {
+    "stardew-valley" {
+        if (-not $GamePath) { throw "-GamePath is required for a Stardew Valley build" }
+        $version = (Get-Content -LiteralPath (Join-Path $adapter "mod/Together/manifest.json") -Raw -Encoding UTF8 | ConvertFrom-Json).Version
+        $name = "GameSidekick-StardewValley-v$version"
+    }
+    "dont-starve-together" {
+        $raw = Get-Content -LiteralPath (Join-Path $adapter "mod/game-sidekick-dst/modinfo.lua") -Raw -Encoding UTF8
+        $match = [regex]::Match($raw, '(?m)^\s*version\s*=\s*"([^"]+)"')
+        if (-not $match.Success) { throw "Version is missing from DST modinfo.lua" }
+        $version = $match.Groups[1].Value
+        $name = "GameSidekick-DST-v$version"
+    }
+    "minecraft" {
+        $version = (Get-Content -LiteralPath (Join-Path $adapter "package.json") -Raw -Encoding UTF8 | ConvertFrom-Json).version
+        $name = "GameSidekick-Minecraft-v$version"
+    }
+}
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid $Game version: $version" }
 
-# Clean temporary bin/obj inside source tree
-Remove-Item -Recurse -Force (Join-Path $sdvDir "mod\Together\bin"), (Join-Path $sdvDir "mod\Together\obj"), (Join-Path $sdvDir "mod\AgentBridge\bin"), (Join-Path $sdvDir "mod\AgentBridge\obj") -ErrorAction SilentlyContinue
+if ($Game -eq "stardew-valley") {
+    foreach ($mod in "Together", "AgentBridge") {
+        & $Dotnet build (Join-Path $adapter "mod/$mod/$mod.csproj") -c Release "-p:GamePath=$GamePath" -p:EnableModDeploy=false -p:EnableModZip=false --nologo
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+}
 
-# Always build standard lite ZIP (for users who already have SMAPI)
-$zipPath = Join-Path $OutputDir "GameSidekick-StardewValley-v$version.zip"
-if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
-Write-Host "Release package (lite) ready: $zipPath" -ForegroundColor Green
+$stage = Join-Path $OutputDir $name
+Clear-Stage $stage
+Stage-Shared
+switch ($Game) {
+    "stardew-valley" {
+        $sdvDir = $adapter
+        New-Item -ItemType Directory -Force "$stage\Mods\Together\third-party", "$stage\Mods\AgentBridge" | Out-Null
+        # Stage Together
+        Copy-Item (Join-Path $sdvDir "mod\Together\bin\Release\net6.0\Together.dll") "$stage\Mods\Together\Together.dll" -Force
+        Copy-Item (Join-Path $sdvDir "mod\Together\manifest.json") "$stage\Mods\Together\manifest.json" -Force
+        Copy-Item (Join-Path $sdvDir "mod\Together\third-party\*.txt") "$stage\Mods\Together\third-party\" -Force
+        Copy-Item (Join-Path $sdvDir "examples\coop-farmhand.example.json") "$stage\Mods\Together\config.json" -Force
+        "DEEPSEEK_API_KEY=your_api_key_here`nDEEPSEEK_BASE_URL=https://api.deepseek.com`n" | Set-Content "$stage\Mods\Together\.env.example" -Encoding UTF8
+
+        # Stage AgentBridge
+        Copy-Item (Join-Path $sdvDir "mod\AgentBridge\bin\Release\net6.0\AgentBridge.dll") "$stage\Mods\AgentBridge\AgentBridge.dll" -Force
+        Copy-Item (Join-Path $sdvDir "mod\AgentBridge\manifest.json") "$stage\Mods\AgentBridge\manifest.json" -Force
+        Copy-Item -LiteralPath (Join-Path $repoRoot "docs/stardew-coop-guide.md") -Destination (Join-Path $stage "使用说明.md")
+        Copy-Item -LiteralPath (Join-Path $repoRoot "llms.txt") -Destination $stage
+    }
+    "dont-starve-together" {
+        New-Item -ItemType Directory -Force (Join-Path $stage "mods") | Out-Null
+        Copy-Item -LiteralPath (Join-Path $adapter "mod/game-sidekick-dst") -Destination (Join-Path $stage "mods") -Recurse
+        Copy-Item -LiteralPath (Join-Path $repoRoot "docs/dst-coop-guide.md") -Destination (Join-Path $stage "使用说明.md")
+    }
+    "minecraft" {
+        $adapterStage = Join-Path $stage "adapters/minecraft"
+        New-Item -ItemType Directory -Force $adapterStage | Out-Null
+        foreach ($item in "package.json", "package-lock.json", "src", "README.md") {
+            Copy-Item -LiteralPath (Join-Path $adapter $item) -Destination $adapterStage -Recurse
+        }
+        foreach ($file in "README.md", "start-webui.bat", "start-webui.sh", "start-voice.bat", "start-voice.sh") {
+            Copy-Item -LiteralPath (Join-Path $repoRoot "webui/$file") -Destination (Join-Path $stage "webui")
+        }
+$minecraftBat = @'
+@echo off
+node "%~dp0adapters\minecraft\src\cli.js" %*
+exit /b %errorlevel%
+'@
+$minecraftSh = @'
+#!/usr/bin/env bash
+set -eu
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec node "$here/adapters/minecraft/src/cli.js" "$@"
+'@
+        Write-Launcher "start-minecraft-sidekick.bat" $minecraftBat
+        Write-Launcher "start-minecraft-sidekick.sh" $minecraftSh
+        Copy-Item -LiteralPath (Join-Path $repoRoot "docs/minecraft-coop-guide.md") -Destination (Join-Path $stage "使用说明.md")
+    }
+}
+
+$zipPath = Join-Path $OutputDir "$name.zip"
+Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -Force
+Write-Host "Release package ready: $zipPath" -ForegroundColor Green
 
 # Optional: also build all-in-one bundle with unmodified official SMAPI installer (LGPL-3.0)
-if ($SmapiZip -and (Test-Path $SmapiZip)) {
+if ($Game -eq 'stardew-valley' -and $SmapiZip -and (Test-Path $SmapiZip)) {
     $stageFull = Join-Path $OutputDir "GameSidekick-StardewValley-v$version-with-SMAPI"
-    if (Test-Path $stageFull) { Remove-Item -Recurse -Force $stageFull }
+    Clear-Stage $stageFull
     Copy-Item $stage $stageFull -Recurse -Force
     New-Item -ItemType Directory -Force "$stageFull\smapi" | Out-Null
     Copy-Item $SmapiZip "$stageFull\smapi\smapi-installer.zip" -Force
@@ -97,7 +196,7 @@ for convenience so players can install SMAPI automatically without manual downlo
 SMAPI is redistributed unmodified under the LGPL-3.0. Game Sidekick's own mods and scripts
 remain licensed under the MIT License and are not endorsed by Pathoschild.
 "@
-    [System.IO.File]::WriteAllText("$stageFull\smapi\NOTICE-SMAPI.txt", $smapiNotice, $utf8NoBom)
+    [System.IO.File]::WriteAllText("$stageFull\smapi\NOTICE-SMAPI.txt", $smapiNotice, $utf8)
     $fullZipPath = Join-Path $OutputDir "GameSidekick-StardewValley-v$version-with-SMAPI.zip"
     if (Test-Path $fullZipPath) { Remove-Item -Force $fullZipPath }
     Compress-Archive -Path "$stageFull\*" -DestinationPath $fullZipPath -Force

@@ -12,8 +12,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $adapter 'package.json'))) {
 }
 Push-Location -LiteralPath $adapter
 try {
-    npm.cmd install --omit=dev --no-package-lock
-    if ($LASTEXITCODE -ne 0) { throw "npm install failed ($LASTEXITCODE)." }
+    npm.cmd ci --omit=dev
+    if ($LASTEXITCODE -ne 0) { throw "npm ci failed ($LASTEXITCODE)." }
 } finally {
     Pop-Location
 }

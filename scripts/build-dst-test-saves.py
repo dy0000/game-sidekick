@@ -203,7 +203,8 @@ def main():
         temp = Path(temp)
         scenario = temp / "seed-stage.lua"
         for stage, (name, _, _) in enumerate(STAGES, 1):
-            scenario.write_text(f"local stage = {stage}\n" + SEED_WORLD, encoding="utf-8")
+            scenario.write_text("-- @scenario hub=false fixture=none : Seed a disposable saved world.\n"
+                                f"local stage = {stage}\n" + SEED_WORLD, encoding="utf-8")
             subprocess.run(
                 [sys.executable, "-X", "utf8", str(runner), str(args.game), str(scenario),
                  "--export", str(temp / name)],

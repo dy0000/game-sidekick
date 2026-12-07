@@ -15,6 +15,8 @@ import array
 import base64
 import collections
 import ctypes
+import json
+import logging
 import math
 import os
 import queue
@@ -26,8 +28,12 @@ import threading
 import time
 import uuid
 import wave
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
+
+LOG = logging.getLogger(__name__)
+VOICE_IO_ERRORS = (OSError, HTTPException, subprocess.SubprocessError, wave.Error, ValueError)
 
 LANG_TAG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$")
 
@@ -86,8 +92,8 @@ class OsAudioPlayer:
         if proc is not None:
             try:
                 proc.terminate()
-            except Exception:
-                pass
+            except OSError as exc:
+                LOG.warning("Audio cleanup failed: %s", exc)
 
     def synthesize_os_tts_wav(self, text: str, speed: float = 1.0, out_wav: Path | None = None) -> Path | None:
         """Zero-key OS-native TTS synthesis to WAV (Windows System.Speech) or direct playback fallback."""
@@ -136,8 +142,8 @@ class OsAudioPlayer:
                 finally:
                     try:
                         wav.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                    except OSError as exc:
+                        LOG.warning("Cannot remove temporary audio file: %s", exc)
             if shutil.which("say"):
                 wpm = max(110, min(300, int(round(190 * speed))))
                 return self._run_proc(["say", "-r", str(wpm), clean])
@@ -157,8 +163,8 @@ class OsAudioPlayer:
         finally:
             try:
                 tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as exc:
+                LOG.warning("Cannot remove temporary audio file: %s", exc)
 
     def play_audio_file(self, path: Path, volume: float = 0.9) -> bool:
         self.stop()
@@ -193,7 +199,8 @@ class OsAudioPlayer:
                     break
                 time.sleep(0.05)
             return proc.returncode == 0
-        except Exception:
+        except OSError as exc:
+            LOG.warning("Audio operation failed: %s", exc)
             return False
         finally:
             with self._lock:
@@ -226,14 +233,15 @@ class OsAudioPlayer:
                     break
                 time.sleep(0.04)
             return not self._stop_flag.is_set()
-        except Exception:
+        except OSError as exc:
+            LOG.warning("Audio operation failed: %s", exc)
             return False
         finally:
             try:
                 winmm.mciSendStringW(f"stop {alias}", None, 0, 0)
                 winmm.mciSendStringW(f"close {alias}", None, 0, 0)
-            except Exception:
-                pass
+            except OSError as exc:
+                LOG.warning("Audio cleanup failed: %s", exc)
             with self._lock:
                 if self._active_mci_alias == alias:
                     self._active_mci_alias = None
@@ -294,13 +302,14 @@ class WindowsMicRecorder:
             winmm.mciSendStringW(f"stop {alias}", None, 0, 0)
             err = winmm.mciSendStringW(f'save {alias} "{out_wav}"', None, 0, 0)
             return err == 0 and out_wav.is_file() and out_wav.stat().st_size > 100
-        except Exception:
+        except OSError as exc:
+            LOG.warning("Audio operation failed: %s", exc)
             return False
         finally:
             try:
                 winmm.mciSendStringW(f"close {alias}", None, 0, 0)
-            except Exception:
-                pass
+            except OSError as exc:
+                LOG.warning("Audio cleanup failed: %s", exc)
 
 
 def pcm16_rms(pcm_bytes: bytes) -> float:
@@ -486,20 +495,21 @@ class WindowsContinuousMicStream:
                 hdr.lpData = ctypes.addressof(raw)
                 hdr.dwBufferLength = self.chunk_bytes
                 if winmm.waveInPrepareHeader(hwi, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR)) != 0:
-                    raise RuntimeError("waveInPrepareHeader_failed")
+                    raise OSError("waveInPrepareHeader_failed")
                 if winmm.waveInAddBuffer(hwi, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR)) != 0:
-                    raise RuntimeError("waveInAddBuffer_failed")
+                    raise OSError("waveInAddBuffer_failed")
                 bufs.append((raw, hdr))
             if winmm.waveInStart(hwi) != 0:
-                raise RuntimeError("waveInStart_failed")
-        except Exception:
+                raise OSError("waveInStart_failed")
+        except OSError as exc:
+            LOG.warning("Cannot start the microphone: %s", exc)
             try:
                 winmm.waveInReset(hwi)
                 for _, hdr in bufs:
                     winmm.waveInUnprepareHeader(hwi, ctypes.byref(hdr), ctypes.sizeof(_WAVEHDR))
                 winmm.waveInClose(hwi)
-            except Exception:
-                pass
+            except OSError as exc:
+                LOG.warning("Audio cleanup failed: %s", exc)
             kernel32.CloseHandle(evt)
             return False
 
@@ -535,13 +545,13 @@ class WindowsContinuousMicStream:
                 for _, hdr in bufs:
                     self._winmm.waveInUnprepareHeader(hwi, ctypes.byref(hdr), ctypes.sizeof(hdr))
                 self._winmm.waveInClose(hwi)
-            except Exception:
-                pass
+            except OSError as exc:
+                LOG.warning("Audio cleanup failed: %s", exc)
         if evt and self._kernel32:
             try:
                 self._kernel32.CloseHandle(evt)
-            except Exception:
-                pass
+            except OSError as exc:
+                LOG.warning("Audio cleanup failed: %s", exc)
 
 
 def _beep(freq: int, ms: int) -> None:
@@ -550,8 +560,8 @@ def _beep(freq: int, ms: int) -> None:
     try:
         import winsound
         winsound.Beep(freq, ms)
-    except Exception:
-        pass
+    except (ImportError, RuntimeError) as exc:
+        LOG.warning("Cannot play signal tone: %s", exc)
 
 
 class BackgroundVoiceDaemon:
@@ -707,7 +717,7 @@ class BackgroundVoiceDaemon:
                 self._spoken_count += 1
                 self._last_error = ""
             return ok
-        except Exception as e:
+        except VOICE_IO_ERRORS as e:
             self._last_error = f"TTS播报失败: {e}"
             return False
         finally:
@@ -779,7 +789,7 @@ class BackgroundVoiceDaemon:
                 if not self._connected:
                     self._stop.wait(2.5)
                     continue
-            except Exception as e:
+            except (OSError, HTTPException, json.JSONDecodeError, UnicodeError) as e:
                 self._last_error = str(e)[:160]
             self._stop.wait(1.2)
 
@@ -839,14 +849,14 @@ class BackgroundVoiceDaemon:
             self._command_count += 1
             self._last_error = ""
             _beep(1040, 75)
-        except Exception as e:
+        except VOICE_IO_ERRORS as e:
             self._last_error = str(e)[:180]
             _beep(330, 120)
         finally:
             try:
                 tmp_wav.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as exc:
+                LOG.warning("Cannot remove temporary audio file: %s", exc)
 
     def _hotkey_loop(self) -> None:
         """Poll global hotkey via GetAsyncKeyState without hooking keyboard or disturbing game focus."""
@@ -919,14 +929,14 @@ class BackgroundVoiceDaemon:
             self._last_error = ""
             _beep(960, 55)
             return True
-        except Exception as e:
+        except VOICE_IO_ERRORS as e:
             self._last_error = str(e)[:180]
             return False
         finally:
             try:
                 tmp_wav.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as exc:
+                LOG.warning("Cannot remove temporary audio file: %s", exc)
 
     def _vad_loop(self) -> None:
         """Headless OS-level hands-free continuous listening (Windows winmm waveInOpen + RMS VAD).

@@ -12,14 +12,16 @@ Example:
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
-import sys
 import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any
+
+__version__ = "0.1.0"
 
 
 class SidekickClient:
@@ -169,13 +171,19 @@ class SidekickClient:
 
 
 def _cli() -> int:
-    args = sys.argv[1:]
-    if not args or args[0] in ("-h", "--help"):
-        print("Usage: python game_sidekick.py <capabilities|observe|tools|events|pause|resume|goal|advise|chat|remember|forget> [text]")
+    parser = argparse.ArgumentParser(description="Read and control a local CoopBridge adapter")
+    parser.add_argument("--game", choices=("stardew-valley", "dont-starve-together", "minecraft"),
+                        default="stardew-valley")
+    parser.add_argument("command", nargs="?", choices=("capabilities", "observe", "tools", "events", "pause",
+                                                        "resume", "goal", "advise", "chat", "remember", "forget"))
+    parser.add_argument("text", nargs="*")
+    args = parser.parse_intermixed_args()
+    if not args.command:
+        parser.print_help()
         return 0
-    client = SidekickClient.auto_discover()
-    cmd = args[0]
-    rest = " ".join(args[1:]).strip()
+    client = SidekickClient.auto_discover(game=args.game)
+    cmd = args.command
+    rest = " ".join(args.text).strip()
     if cmd == "capabilities":
         out = client.capabilities()
     elif cmd == "observe":
@@ -183,7 +191,7 @@ def _cli() -> int:
     elif cmd == "tools":
         out = client.tools()
     elif cmd == "events":
-        out = client.events(after=int(args[1]) if len(args) > 1 else 0)
+        out = client.events(after=int(args.text[0]) if args.text else 0)
     elif cmd == "pause":
         out = client.pause()
     elif cmd == "resume":
@@ -198,9 +206,6 @@ def _cli() -> int:
         out = client.remember(rest)
     elif cmd == "forget":
         out = client.forget(rest)
-    else:
-        print(f"Unknown command: {cmd}", file=sys.stderr)
-        return 2
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 

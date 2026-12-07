@@ -29,7 +29,7 @@
 }
 ```
 
-MCP Server 只用 Python 标准库，不需要 `pip install`。它会自动读取 `install.bat` 生成的连接文件 `~/.game-sidekick/stardew-valley.json`（也可以用环境变量 `SIDEKICK_CONNECTION` 指定），提供 8 个工具：
+MCP Server 只用 Python 标准库，不需要 `pip install`。它默认读取 `~/.game-sidekick/stardew-valley.json`。设置 `SIDEKICK_GAME` 为 `dont-starve-together` 或 `minecraft` 可选择对应的游戏连接文件；`SIDEKICK_CONNECTION` 可直接指定文件路径。MCP 提供 8 个工具：
 
 | 工具 | 用途 |
 | --- | --- |
@@ -57,27 +57,29 @@ client.advise("今天先浇完水，再去森林钓鱼")    # 高优先级建议
 client.chat("昨天干了什么？")                 # 游戏内对话
 ```
 
-命令行：`python sdk/python/game_sidekick.py observe`。
+命令行：`python sdk/python/game_sidekick.py observe`，或使用 `--game minecraft` / `--game dont-starve-together` 选择其他游戏。
 
 ## CoopBridge/v1 HTTP 接口
 
-由 `Mods/AgentBridge` 提供，默认端口 `18765`，Token 在安装时随机生成并写入连接文件。完整 Schema 见 [protocol/coop-bridge-v1.schema.json](../protocol/coop-bridge-v1.schema.json)。
+星露谷由 `Mods/AgentBridge` 提供（默认 `18765`），Minecraft 由适配器提供（默认 `17925`），饥荒由本地 Hub 在 `/adapters/dont-starve-together` 下提供（默认 `6199`）。安装时生成 Token 并写入连接文件。完整 Schema 见 [protocol/coop-bridge-v1.schema.json](../protocol/coop-bridge-v1.schema.json)。
 
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /coop/v1/capabilities` | 协议版本、`game_id`、角色（`coop_host` 或 `coop_partner`）、支持的操作 |
 | `GET /coop/v1/observe` | 原生状态快照（`session_id`、`run_identity`、`live_state.clock/host/peers`、`game_data`） |
 | `GET /coop/v1/tools` | 按房主实时权限矩阵过滤后的工具列表 |
-| `POST /coop/v1/control` | 白名单幂等控制（`session_id`、`command_id`、`op`：`pause`、`resume`、`set_goal`、`advise`、`set_perms`、`set_budget`） |
-| `GET /coop/v1/receipts/{command_id}` | 回执查询（`committed`、`rejected` 或 `unknown: true`），超时后重试前必须先查 |
-| `POST /coop/v1/chat` | 游戏内聊天（`mode`：`chat`、`advice`、`remember`、`forget`） |
+| `POST /coop/v1/control` | 幂等控制（必填 `session_id`、`command_id`、`op`）。各适配器支持的操作见 `capabilities.control_ops` |
+| `GET /coop/v1/receipts/{command_id}` | HTTP 200：当前命令回执，或 `{"protocol":"coop-bridge/v1","command_id":"…","unknown":true}` |
+| `POST /coop/v1/chat` | 游戏内聊天（必填 `command_id`；`mode`：`chat`、`advice`、`remember`、`forget`） |
 | `GET /coop/v1/events?after=<seq>&limit=50` | 增量事件 |
 
-给外部 AI 的规则：不要把排队中的命令当成已完成，要用 observe 或 events 核实；超时的写命令先查回执，再决定是否用新 `command_id` 重发；历史记忆不能当成当前状态；不要把 `.env` 或 Token 写进提示词、聊天或日志。
+给外部 AI 的规则：不要把排队中的命令当成已完成，要用 observe 或 events 核实；超时的写命令先查回执；同一会话内重试同一操作要沿用原来的 `command_id`；历史记忆不能当成当前状态；不要把 `.env` 或 Token 写进提示词、聊天或日志。
+
+控制操作见 [Schema](../protocol/coop-bridge-v1.schema.json)：核心操作为 `pause, resume, set_goal, advise, set_perms, set_budget`，扩展为 `summon, dismiss, stop_all, set_auto_summon, set_play_along`。未实现的操作返回 `unsupported_op`；控制和聊天缺少 `command_id` 时返回 HTTP 400 `command_id_required`。
 
 ## 可插拔记忆（memory-provider/v1）
 
-默认记忆是 `Mods/Together` 里的本地 JSON。想接 SQLite、Mem0、Qdrant 或自己的记忆服务，在 `Mods/Together/config.json` 里改：
+各游戏默认使用本地 JSON。想接 SQLite、Mem0、Qdrant 或自己的记忆服务，在对应游戏的 `config.json` 里改：
 
 ```json
 {
@@ -96,6 +98,10 @@ client.chat("昨天干了什么？")                 # 游戏内对话
 
 ## 架构
 
+`hub/` 提供推送桥、LLM 调用和记忆；DST 的权限、人设、提示词和文案在 `hub/games/dont_starve_together.py`。使用 `python -m hub --game dont-starve-together` 可以只运行后端；WebUI 和独立 Hub 共用同一组路由。WebUI 游戏配置集中在 `webui/games.py`，前端从 `GET /api/games` 读取元数据。HTML、CSS 和 ES 模块可直接从 Python 服务加载，无需构建。
+
+DST Lua 的离线解析、订单执行、同步快照及跨分片中继在 `scripts/sidekick/` 下分开维护（位于模组目录内）。Minecraft 的权限、命令、规划、记忆和动作执行分别在 `adapters/minecraft/src/` 对应模块里。
+
 ```mermaid
 flowchart TB
     subgraph AI["任意 AI 宿主 / 外部中枢（可选）"]
@@ -111,7 +117,7 @@ flowchart TB
 
     subgraph Adapters["游戏适配器（游戏内执行 + 安全护栏 + 离线规则）"]
         SDV["已发布：Stardew Valley<br/>Together + AgentBridge (C# / SMAPI)"]
-        DST["已发布：Don't Starve Together<br/>Lua Mod + Local Hub"]
+        DST["已发布：Don't Starve Together<br/>Lua Mod"]
         MC["已发布：Minecraft Java<br/>Mineflayer Adapter (Node.js)"]
         Future["开放扩展：Terraria / ..."]
     end
@@ -121,8 +127,9 @@ flowchart TB
     MemSvc <--> MP
     CB <--> SDV
     MP <--> SDV
-    CB <--> DST
-    MP <--> DST
+    CB <--> Hub["Shared push Hub"]
+    MP <--> Hub
+    DST -->|sync / ACK| Hub
     CB <--> MC
     MP <--> MC
     CB -.-> Future
@@ -166,13 +173,17 @@ game-sidekick/
 需要 .NET 8 SDK 和 Python 3（CI 用 3.11）。CI（[.github/workflows/ci.yml](../.github/workflows/ci.yml)）跑的就是下面这些命令：
 
 ```bash
-# Python：WebUI、SDK / MCP、记忆参考服务的单测
+# Python：Hub、WebUI、SDK / MCP、记忆参考服务的单测
+python -m unittest discover -s hub -v
 python -m unittest discover -s webui -v
 python -m unittest discover -s sdk -v
 python -m unittest discover -s examples/memory-provider-python -v
+python scripts/check_versions.py
+node --test adapters/minecraft/tests/*.test.js
+lua5.1 adapters/dont-starve-together/tests/run.lua
 
 # 星露谷适配器 200 多项离线领域检查（不需要游戏）
-DOTNET_ROLL_FORWARD=Major dotnet run --project adapters/stardew-valley/tests/Together.DomainChecks.csproj -- --coop
+DOTNET_ROLL_FORWARD=Major dotnet run --project adapters/stardew-valley/tests/Together.DomainChecks.csproj
 ```
 
 编译 Mod 需要本机装有星露谷（ModBuildConfig 会自动找游戏目录）。加上 `-p:EnableModDeploy=false` 可以避免把 DLL 直接复制进游戏的 `Mods` 文件夹：
@@ -184,8 +195,12 @@ dotnet build adapters/stardew-valley/mod/Together/Together.csproj -c Release -p:
 打包玩家用的压缩包（轻量版；传入 `-SmapiZip` 时同时生成含 SMAPI 的完整版）：
 
 ```powershell
-powershell -File scripts/build-release.ps1 -GamePath "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley"
+powershell -File scripts/build-release.ps1 -Game stardew-valley -GamePath "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley"
+powershell -File scripts/build-release.ps1 -Game dont-starve-together
+powershell -File scripts/build-release.ps1 -Game minecraft
 ```
+
+共享测试数据见 [protocol/fixtures](../protocol/fixtures)。DST 隔离真机场景的参数与列表见 [场景 README](../scripts/dst-scenarios/README.md)。在 Windows 上可用 `python adapters/dont-starve-together/tests/run_lua_tests.py` 通过已安装的 Lupa 运行 Lua 单测。对已运行的适配器，可用 `python protocol/conformance/run.py --connection <文件>` 检查 CoopBridge/v1 协议。
 
 仓库里不要提交 `.dll`、`.exe`、`.pdb` 或 `.env` 文件，CI 会检查。
 

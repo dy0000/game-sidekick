@@ -2,15 +2,7 @@
 -- 100% optional: if the local Hub is not running, the mod silently backs off and partners
 -- continue working autonomously with their built-in Lua survival brain.
 
-local Policy = require("sidekick/policy")
-
-local ok_cfg, loaded_cfg = pcall(require, "sidekick/bridge_config")
-local BridgeConfig = ok_cfg and type(loaded_cfg) == "table" and loaded_cfg or {
-    enabled = true,
-    host = "127.0.0.1",
-    port = 6199,
-    token = "",
-}
+local BridgeConfig = require("sidekick/bridge_config")
 
 local SidekickBridge = {}
 SidekickBridge.__index = SidekickBridge
@@ -57,17 +49,15 @@ function SidekickBridge:QueueEvent(kind, actor_id, actor_name, text, extra)
     end
 end
 
-function SidekickBridge:QueueAck(order_id, accepted, detail, actor_id, actor_name)
+function SidekickBridge:QueueAck(order_id, accepted, detail, actor_id, actor_name, reason)
     table.insert(self.pending_acks, {
         order_id = tostring(order_id or ""),
         accepted = accepted == true,
+        reason = reason,
         detail = tostring(detail or ""),
         actor_id = tostring(actor_id or "host"),
         actor_name = tostring(actor_name or "房主"),
     })
-    if #self.pending_acks > 40 then
-        table.remove(self.pending_acks, 1)
-    end
 end
 
 function SidekickBridge:Start(world)
@@ -154,9 +144,9 @@ function SidekickBridge:HandleResponse(resp)
     if type(resp.orders) == "table" then
         for _, order in ipairs(resp.orders) do
             if type(order) == "table" then
-                local ok, detail, actor_id, actor_name = self.manager:ApplyOrder(order)
+                local ok, detail, actor_id, actor_name, reason = self.manager:ApplyHubOrder(order)
                 if order.order_id and ok ~= nil then
-                    self:QueueAck(order.order_id, ok, detail, actor_id, actor_name)
+                    self:QueueAck(order.order_id, ok, detail, actor_id, actor_name, reason)
                 end
             end
         end

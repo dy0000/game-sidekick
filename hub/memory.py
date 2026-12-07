@@ -9,14 +9,26 @@ Buckets:
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
+from urllib import parse, request
+from urllib.error import HTTPError
 
 
 VALID_KINDS = ("preference", "promise", "work_summary", "find")
+LOG = logging.getLogger(__name__)
+MIRROR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="memory-mirror")
+
+
+class _NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def _clean_text(text: str, limit: int = 240) -> str:
@@ -26,27 +38,39 @@ def _clean_text(text: str, limit: int = 240) -> str:
 
 
 class SidekickMemoryStore:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, provider: str = "local_json", endpoint: str = "",
+                 token: str = "", token_path: Path | None = None, namespace: str = ""):
         self.path = Path(path)
+        self.provider = provider
+        self.endpoint = ""
+        self.token = token
+        self.token_path = token_path
+        self.namespace = namespace
+        self._retry_at = 0.0
+        if endpoint and provider in ("http", "hybrid"):
+            url = parse.urlsplit(endpoint)
+            loopback = url.hostname in ("localhost", "127.0.0.1", "::1")
+            if (not url.hostname or url.username is not None or url.query or url.fragment or
+                    (url.scheme != "https" and not (url.scheme == "http" and loopback))):
+                raise ValueError("Invalid memory provider URL")
+            self.endpoint = endpoint.rstrip("/")
+            self._opener = request.build_opener(_NoRedirect(), *([request.ProxyHandler({})] if loopback else []))
         self._lock = threading.Lock()
-        self.durable = True
+        self.durable = provider in ("local_json", "hybrid")
         self._entries: list[dict[str, Any]] = []
-        self._load()
+        if self.durable:
+            self._load()
 
     def _load(self) -> None:
-        if not self.path.is_file():
-            self._entries = []
-            return
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8-sig"))
-            if isinstance(raw, list):
-                self._entries = [e for e in raw if isinstance(e, dict) and e.get("Text")]
-            else:
-                self._entries = []
-                self.durable = False
-        except Exception:
-            # Corrupted file degrades cleanly without crashing the game loop.
-            self._entries = []
+            if not isinstance(raw, list):
+                raise ValueError("expected a list")
+            self._entries = [e for e in raw if isinstance(e, dict) and e.get("Text")]
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as exc:
+            LOG.warning("Cannot load memory file %s: %s", self.path, exc)
             self.durable = False
 
     def _save_locked(self) -> None:
@@ -57,8 +81,56 @@ class SidekickMemoryStore:
             tmp = self.path.with_suffix(".tmp")
             tmp.write_text(json.dumps(self._entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             tmp.replace(self.path)
-        except OSError:
-            self.durable = False
+        except OSError as exc:
+            LOG.warning("Cannot save memory file %s: %s", self.path, exc)
+
+    def _post(self, operation: str, **fields: Any) -> dict[str, Any]:
+        if not self.endpoint or time.monotonic() < self._retry_at:
+            return {}
+        try:
+            token = self.token
+            if self.token_path:
+                token = self.token_path.read_text(encoding="utf-8-sig").strip()
+                if token.startswith("{"):
+                    data = json.loads(token)
+                    token = data.get("token") if isinstance(data, dict) else None
+                if not isinstance(token, str) or not token.strip():
+                    raise ValueError("empty memory provider token")
+                token = token.strip()
+            headers = {"Content-Type": "application/json"}
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            req = request.Request(f"{self.endpoint}/memory/v1/{operation}",
+                                  json.dumps({"ns": self.namespace, **fields}).encode(), headers)
+            with self._opener.open(req, timeout=1.5) as response:
+                result = json.load(response)
+            if not isinstance(result, dict) or result.get("protocol") != "memory-provider/v1":
+                raise ValueError("invalid memory provider response")
+            if operation == "recall":
+                entries = result.get("entries")
+                if not isinstance(entries, list) or any(
+                    not isinstance(e, dict) or e.get("kind") not in VALID_KINDS
+                    or type(e.get("day")) is not int or not isinstance(e.get("text"), str)
+                    for e in entries
+                ):
+                    raise ValueError("invalid memory provider entries")
+            elif type(result.get("ok")) is not bool:
+                raise ValueError("invalid memory provider result")
+            if operation == "forget" and type(result.get("removed")) is not int:
+                raise ValueError("invalid memory provider removal count")
+            return result
+        except (OSError, HTTPException, ValueError) as exc:
+            if isinstance(exc, HTTPError):
+                exc.close()
+            self._retry_at = time.monotonic() + 15
+            LOG.warning("Memory provider %s failed for %s: %s", operation, self.namespace, exc)
+            return {}
+
+    def _write_remote(self, operation: str, *, background: bool = False, **fields: Any) -> dict[str, Any]:
+        if self.endpoint and (self.provider == "hybrid" or background):
+            MIRROR.submit(self._post, operation, **fields)
+            return {}
+        return self._post(operation, **fields)
 
     def _trim_locked(self) -> None:
         prefs = [e for e in self._entries if e.get("Kind") == "preference"][-60:]
@@ -67,9 +139,10 @@ class SidekickMemoryStore:
         finds = [e for e in self._entries if e.get("Kind") == "find"][-80:]
         self._entries = prefs + promises + summaries + finds
 
-    def note(self, day: int, kind: str, text: str, tag: str = "") -> dict[str, Any] | None:
+    def note(self, day: int, kind: str, text: str, tag: str = "", *,
+             background: bool = False) -> dict[str, Any] | None:
         clean = _clean_text(text, 240)
-        if not clean:
+        if not clean or self.provider == "none":
             return None
         k = kind if kind in VALID_KINDS else "find"
         entry = {
@@ -80,24 +153,35 @@ class SidekickMemoryStore:
             "Resolved": False,
             "At": int(time.time() * 1000),
         }
-        with self._lock:
-            # Deduplicate exact same text within the same bucket
-            self._entries = [
-                e for e in self._entries
-                if not (e.get("Kind") == k and e.get("Text") == clean)
-            ]
-            self._entries.append(entry)
-            self._trim_locked()
-            self._save_locked()
+        if self.provider != "http":
+            with self._lock:
+                self._entries = [
+                    e for e in self._entries
+                    if not (e.get("Kind") == k and e.get("Text") == clean)
+                ]
+                self._entries.append(entry)
+                self._trim_locked()
+                self._save_locked()
+        fields = {}
+        if entry["Tag"]:
+            fields["entity"] = entry["Tag"]
+        if k == "promise":
+            fields["status"] = "open"
+        result = self._write_remote("note", background=background, day=entry["Day"], kind=k, text=clean, **fields)
+        if self.provider == "http" and not background and not result.get("ok"):
+            return None
         return entry
 
     def note_promise(self, day: int, text: str, tag: str = "") -> dict[str, Any] | None:
         return self.note(day, "promise", text, tag=tag)
 
     def open_promises(self, limit: int = 8) -> list[dict[str, Any]]:
+        remote = self._remote_recall("", 2**31 - 1, 50, True)
         with self._lock:
             res = [dict(e) for e in self._entries if e.get("Kind") == "promise" and not e.get("Resolved")]
-        return res[-limit:]
+        seen = {entry["Text"] for entry in res}
+        return (res[-limit:] + [entry for entry in remote if entry["Kind"] == "promise"
+                                and not entry["Resolved"] and entry["Text"] not in seen])[:limit]
 
     def resolve_promise(self, keyword: str) -> bool:
         kw = _clean_text(keyword, 80).lower()
@@ -113,7 +197,7 @@ class SidekickMemoryStore:
                         changed = True
             if changed:
                 self._save_locked()
-        return changed
+        return bool(self._write_remote("resolve", match=kw, status="done").get("ok")) or changed
 
     def forget(self, keyword: str) -> int:
         kw = _clean_text(keyword, 80).lower()
@@ -128,16 +212,28 @@ class SidekickMemoryStore:
             removed = before - len(self._entries)
             if removed > 0:
                 self._save_locked()
-            return removed
+        return max(removed, int(self._write_remote("forget", keyword=kw).get("removed") or 0))
 
-    def recall(self, query: str = "", current_day: int = 1, limit: int = 6) -> list[dict[str, Any]]:
+    def _remote_recall(self, query: str, day: int, limit: int, planning: bool) -> list[dict[str, Any]]:
+        response = self._post("recall", query=query, day=day, planning=planning, limit=min(50, max(1, limit)))
+        return [
+            {"Kind": e["kind"], "Day": e["day"], "Text": e["text"], "Tag": e.get("entity") or "",
+             "Resolved": e.get("status") in ("done", "expired")}
+            for e in response.get("entries", [])
+        ]
+
+    def recall(self, query: str = "", current_day: int = 1, limit: int = 6, *,
+               planning: bool = False) -> list[dict[str, Any]]:
         q = _clean_text(query, 160).lower()
         tokens = [t for t in re.split(r"[\s,，。！？、;；:：]+", q) if len(t) >= 1]
         with self._lock:
             snapshot = list(self._entries)
 
+        merged = {(e["Kind"], e["Text"]): e for e in snapshot}
+        for item in self._remote_recall(q, current_day, limit, planning):
+            merged.setdefault((item["Kind"], item["Text"]), item)
         scored: list[tuple[float, dict[str, Any]]] = []
-        for idx, e in enumerate(snapshot):
+        for idx, e in enumerate(merged.values()):
             kind = str(e.get("Kind") or "find")
             if kind == "promise" and e.get("Resolved"):
                 continue

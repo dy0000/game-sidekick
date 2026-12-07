@@ -1,11 +1,12 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname } from 'node:path'
 
 export const PROTOCOL = 'coop-bridge/v1'
 export const GAME_ID = 'minecraft'
-export const VERSION = '0.2.0'
+export const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 const BASE = '/coop/v1'
 const MAX_BODY = 64 * 1024
 const readonlyEndpoints = ['/capabilities', '/observe', '/tools', '/receipts/{id}', '/events'].map(path => BASE + path)
@@ -14,6 +15,10 @@ const chatModes = ['chat', 'advice', 'remember', 'forget']
 
 class RequestError extends Error {
   constructor(status, message) { super(message); this.status = status }
+}
+
+class CommandIdRequiredError extends RequestError {
+  constructor() { super(400, 'command_id_required') }
 }
 
 async function readBody(req) {
@@ -39,7 +44,8 @@ async function readBody(req) {
 
 function validateCommand(body, chat) {
   const string = (key, max) => typeof body[key] === 'string' && body[key].trim() && body[key].length <= max
-  if (!string('session_id', Infinity) || !string('command_id', 120) ||
+  if (!string('command_id', 120)) throw new CommandIdRequiredError()
+  if (!string('session_id', Infinity) ||
       ['peer_id', 'peer_name'].some(key => body[key] !== undefined && typeof body[key] !== 'string')) {
     throw new RequestError(400, 'invalid_command')
   }
@@ -56,6 +62,7 @@ function validateCommand(body, chat) {
 
 export class CoopBridgeServer {
   #receipts = new Map()
+  #inFlight = new Map() // Prevent concurrent replay even if a pending receipt ages out.
   #chatReplies = new Map()
   #events = []
   #seq = 0
@@ -71,7 +78,9 @@ export class CoopBridgeServer {
       this.#handle(req, res).catch(error => {
         if (req.aborted || res.destroyed) return
         if (!(error instanceof RequestError)) console.error(error)
-        this.#send(res, error.status ?? 500, { ok: false, error: error instanceof RequestError ? error.message : 'internal_error' })
+        const body = error instanceof CommandIdRequiredError ? { error: error.message }
+          : { ok: false, error: error instanceof RequestError ? error.message : 'internal_error' }
+        this.#send(res, error.status ?? 500, body)
       })
     })
   }
@@ -149,7 +158,7 @@ export class CoopBridgeServer {
       } else if (pathname.startsWith(`${BASE}/receipts/`)) {
         let id
         try { id = decodeURIComponent(pathname.slice(`${BASE}/receipts/`.length)) } catch { throw new RequestError(400, 'invalid_receipt_id') }
-        reply = this.#receipts.get(id)
+        reply = this.#receipts.get(id) ?? { protocol: PROTOCOL, command_id: id, unknown: true }
       }
       if (reply) return this.#send(res, 200, reply)
     }
@@ -167,10 +176,17 @@ export class CoopBridgeServer {
     const receipt = { protocol: PROTOCOL, command_id: body.command_id, session_id: this.runtime.sessionId,
       command_status: 'accepted', op, at: Date.now() }
     this.#receipts.set(body.command_id, receipt)
+    this.#inFlight.set(body.command_id, receipt)
+    if (this.#receipts.size > 200) {
+      const oldest = this.#receipts.keys().next().value
+      this.#receipts.delete(oldest)
+      this.#chatReplies.delete(oldest)
+    }
     return receipt
   }
 
   #finish(receipt, { error, actorId, detail } = {}) {
+    this.#inFlight.delete(receipt.command_id)
     Object.assign(receipt, {
       command_status: error ? 'rejected' : 'committed', at: Date.now(),
       ...(error && { rejection_code: error }), ...(actorId && { peer_id: actorId }), ...(detail && { detail }),
@@ -178,10 +194,15 @@ export class CoopBridgeServer {
     return receipt
   }
 
-  async #control(body) {
-    const existing = this.#receipts.get(body.command_id)
+  #control(body) {
+    const id = body.command_id
+    const existing = this.#receipts.get(id) ?? this.#inFlight.get(id)
     if (existing) return existing
     const receipt = this.#accept(body, body.op)
+    return this.#applyControl(body, receipt)
+  }
+
+  async #applyControl(body, receipt) {
     if (body.session_id !== this.runtime.sessionId) return this.#finish(receipt, { error: 'stale_session' })
     if (!controlOps.includes(body.op)) return this.#finish(receipt, { error: 'unsupported_op' })
     try { return this.#finish(receipt, await this.runtime.control(body)) } catch (error) {
@@ -191,9 +212,8 @@ export class CoopBridgeServer {
   }
 
   #chat(body) {
-    const existing = this.#chatReplies.get(body.command_id)
+    const existing = this.#chatReplies.get(body.command_id) ?? this.#receipts.get(body.command_id) ?? this.#inFlight.get(body.command_id)
     if (existing) return existing
-    if (this.#receipts.has(body.command_id)) return { ok: false, error: 'command_id_in_use' }
     const receipt = this.#accept(body, 'chat')
     const response = this.#replyToChat(body, receipt)
     this.#chatReplies.set(body.command_id, response)
@@ -207,9 +227,9 @@ export class CoopBridgeServer {
       return { ok: false, receipt_id, error, rejection_code: error }
     }
     if (body.session_id !== this.runtime.sessionId) return reject('stale_session')
-    const target = this.runtime.findPeer(body, { onlineOnly: true })
-    if (typeof target === 'string') return reject(target)
     try {
+      const target = this.runtime.findPeer(body, { onlineOnly: true })
+      if (typeof target === 'string') return reject(target)
       const result = await target.chat(body.text.trim(), body.mode)
       this.#finish(receipt, { actorId: target.actorId })
       return { ok: true, receipt_id, actor_id: target.actorId, actor_name: target.name, ...result }

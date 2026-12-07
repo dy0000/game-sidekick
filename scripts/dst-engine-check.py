@@ -2,6 +2,7 @@
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
+import re
 import json
 import sys
 import threading
@@ -28,11 +29,18 @@ parser.add_argument("--model-profile", type=Path, help="Opt in to using this gam
 args = parser.parse_args()
 if bool(args.save) == bool(args.scenario) or (args.save and args.export):
     parser.error("provide either a Lua scenario (optionally with --export) or --save")
-if args.model_profile and (not args.hub or not args.scenario or args.scenario.name != "model-dialogue.lua" or args.client_room):
-    parser.error("--model-profile requires --hub and the isolated model-dialogue.lua scenario")
-cross_shard = args.scenario is not None and "caves" in args.scenario.name.lower()
-if cross_shard:
-    args.hub = True
+scenario = args.scenario.read_text(encoding="utf-8-sig") if args.scenario else ""
+fixture_name = "none"
+if args.scenario:
+    header = re.fullmatch(r"-- @scenario hub=(true|false) fixture=(none|caves-scene|dialogue|workflow|banter|caves-relay) : .+",
+                          scenario.partition("\n")[0])
+    if not header:
+        parser.error("scenario must start with a valid -- @scenario header")
+    args.hub = args.hub or header[1] == "true"
+    fixture_name = header[2]
+cross_shard = fixture_name in {"caves-scene", "caves-relay"}
+if args.model_profile and (not args.hub or fixture_name != "dialogue" or args.client_room):
+    parser.error("--model-profile requires the isolated dialogue scenario")
 repo = Path(__file__).resolve().parents[1]
 server = args.game.resolve() / "bin64" / "dontstarve_dedicated_server_nullrenderer_x64.exe"
 if not server.is_file():
@@ -177,8 +185,10 @@ class CavesRelayCheck:
             # Wait for both earlier turns so the bag request does not supersede an in-flight reply.
             if "记下来啦：洞穴营地有三块石头" not in lines:
                 return False
-            self.chat = self.request("/api/live/chat",
-                                     {"game": game, "peer_id": peer_id, "text": "查背包", "mode": "advice"})
+            self.chat = self.request("/api/live/chat", {
+                "game": game, "peer_id": peer_id, "text": "查背包", "mode": "advice",
+                "command_id": uuid.uuid4().hex, "session_id": live["observe"]["session_id"],
+            })
             assert self.chat["command_status"] == "accepted", self.chat
             return False
         prefix = f"/adapters/{game}/coop/v1/"
@@ -195,7 +205,6 @@ class CavesRelayCheck:
                 "背包里就三块石头，先留着铺路吧。"} <= lines
 
 
-scenario = args.scenario.read_text(encoding="utf-8") if args.scenario else ""
 run = Path(tempfile.mkdtemp(prefix="sidekick-dst-check-"))
 mod = args.game.resolve() / "mods" / ("sidekick-check-" + uuid.uuid4().hex[:12])
 master = run / "Checks" / "Private" / "Master"
@@ -262,7 +271,7 @@ try:
         profile = run / "Together"
         profile.mkdir()
         if args.model_profile:
-            from hub.brain import _build_endpoint
+            from hub.llm import validate_model_base_url
             settings = WebUIState(together_dir=args.model_profile, game="dont-starve-together")
             cfg = settings.read_config()
             keyfile = settings.env_path(cfg)
@@ -270,7 +279,7 @@ try:
             if not cfg.get("CoopUseModel") or not (env.get("DEEPSEEK_BASE_URL") or env.get("OPENAI_BASE_URL")
                                                  or env.get("OPENAI_API_KEY") or env.get("DEEPSEEK_API_KEY")):
                 parser.error("此饥荒配置没有启用并设置模型服务；未发送请求。")
-            _, local = _build_endpoint(env.get("DEEPSEEK_BASE_URL") or env.get("OPENAI_BASE_URL") or "https://api.deepseek.com", cfg["ModelApiMode"])
+            _, local = validate_model_base_url(env.get("DEEPSEEK_BASE_URL") or env.get("OPENAI_BASE_URL") or "https://api.deepseek.com", cfg["ModelApiMode"])
             if not local and not (env.get("OPENAI_API_KEY") or env.get("DEEPSEEK_API_KEY")):
                 parser.error("该远程模型未配置密钥；未发送请求。")
             # Keep real keys in place; test history, characters and budget are isolated.
@@ -278,17 +287,16 @@ try:
                 "CoopMaxModelCallsPerDay":min(4, int(cfg.get("CoopMaxModelCallsPerDay", 4))),
                 "ApiKeyFile":str(keyfile.resolve())}), encoding="utf-8")
             scenario = "local SIDEKICK_LIVE_MODEL = true\n" + scenario
-        elif cross_shard or (args.scenario and args.scenario.name in {"model-dialogue.lua", "v7-llm-driven-decisions.lua", "v8-multi-ai-banter.lua"}):
-            fixture = (WorkflowModelFixture if args.scenario.name == "v7-llm-driven-decisions.lua"
-                       else BanterModelFixture if args.scenario.name == "v8-multi-ai-banter.lua"
-                       else SceneModelFixture)
+        elif fixture_name != "none":
+            fixture = {"caves-scene": SceneModelFixture, "dialogue": SceneModelFixture, "caves-relay": SceneModelFixture,
+                       "workflow": WorkflowModelFixture, "banter": BanterModelFixture}[fixture_name]
             model_fixture = ThreadingHTTPServer(("127.0.0.1", 0), fixture)
             threading.Thread(target=model_fixture.serve_forever, daemon=True).start()
             (profile / ".env").write_text(f"DEEPSEEK_BASE_URL=http://127.0.0.1:{model_fixture.server_port}\n",
                                           encoding="utf-8")
         if not args.model_profile and not args.default_settings:
             hub_cfg = {"CoopAutoSummon": False, "CoopUseModel": model_fixture is not None}
-            if args.scenario and args.scenario.name == "v8-multi-ai-banter.lua":
+            if fixture_name == "banter":
                 hub_cfg["CoopPeerBanter"] = True
                 hub_cfg["CoopPeerBanterIntervalSeconds"] = 2
             (profile / "config.json").write_text(json.dumps(hub_cfg), encoding="utf-8")
@@ -297,9 +305,9 @@ try:
         connection = run / "connection.json"
         connection.write_text(json.dumps({"game_id":"dont-starve-together", "protocol":"coop-bridge/v1",
                               "url":f"http://127.0.0.1:{port}/adapters/dont-starve-together","token":token}), encoding="utf-8")
-        state.dst_connection_file = connection
+        state.connection_files["dont-starve-together"] = connection
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-        if args.scenario and args.scenario.name == "v5-caves-hub-relay.lua":
+        if fixture_name == "caves-relay":
             caves_relay = CavesRelayCheck(port, token)
         bridge_cfg = f'return {{enabled=true,host="127.0.0.1",port={port},token="{token}"}}'
         print("Private connection:", connection, flush=True)

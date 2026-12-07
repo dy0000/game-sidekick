@@ -1,0 +1,131 @@
+[
+  {
+    "name": "loopback IPv4",
+    "base_url": "http://127.0.0.1:11434/v1",
+    "api_mode": "chat_completions",
+    "expected": {
+      "url": "http://127.0.0.1:11434/v1/chat/completions",
+      "is_loopback": true
+    }
+  },
+  {
+    "name": "loopback hostname",
+    "base_url": " http://localhost:8000/ ",
+    "api_mode": "responses",
+    "expected": {
+      "url": "http://localhost:8000/responses",
+      "is_loopback": true
+    }
+  },
+  {
+    "name": "loopback IPv6",
+    "base_url": "http://[::1]:9000/v1/chat/completions",
+    "api_mode": "responses",
+    "expected": {
+      "url": "http://[::1]:9000/v1/responses",
+      "is_loopback": true
+    }
+  },
+  {
+    "name": "HTTPS gateway",
+    "base_url": "https://models.example/v1/responses/",
+    "api_mode": "chat_completions",
+    "expected": {
+      "url": "https://models.example/v1/chat/completions",
+      "is_loopback": false
+    }
+  },
+  {
+    "name": "HTTPS IPv6",
+    "base_url": "https://[2001:db8::1]/v1",
+    "api_mode": "responses",
+    "expected": {
+      "url": "https://[2001:db8::1]/v1/responses",
+      "is_loopback": false
+    }
+  },
+  {
+    "name": "remote HTTP",
+    "base_url": "http://models.example/v1",
+    "api_mode": "chat_completions",
+    "expected": null
+  },
+  {
+    "name": "loopback-like host",
+    "base_url": "http://localhost.example/v1",
+    "api_mode": "chat_completions",
+    "expected": null
+  },
+  {
+    "name": "noncanonical loopback",
+    "base_url": "http://127.1/v1",
+    "api_mode": "chat_completions",
+    "expected": null
+  },
+  {
+    "name": "missing scheme",
+    "base_url": "models.example/v1",
+    "api_mode": "chat_completions",
+    "expected": null
+  },
+  {
+    "name": "missing host",
+    "base_url": "https:///v1",
+    "api_mode": "chat_completions",
+    "expected": null
+  },
+  {
+    "name": "non-HTTP scheme",
+    "base_url": "file:///api/v1",
+    "api_mode": "chat_completions",
+    "expected": null
+  },
+  {
+    "name": "out of range port",
+    "base_url": "https://models.example:65536/v1",
+    "api_mode": "chat_completions",
+    "expected": null
+  },
+  {
+    "name": "invalid port",
+    "base_url": "https://localhost:abc/v1",
+    "api_mode": "chat_completions",
+    "expected": null
+  },
+  {
+    "name": "malformed IPv6",
+    "base_url": "http://[::1/v1",
+    "api_mode": "chat_completions",
+    "expected": null
+  },
+  {
+    "name": "credentials",
+    "base_url": "https://name:secret@models.example/v1",
+    "api_mode": "chat_completions",
+    "expected": null
+  },
+  {
+    "name": "query",
+    "base_url": "https://models.example/v1?mode=x",
+    "api_mode": "chat_completions",
+    "expected": null
+  },
+  {
+    "name": "fragment",
+    "base_url": "https://models.example/v1#fragment",
+    "api_mode": "chat_completions",
+    "expected": null
+  },
+  {
+    "name": "backslash",
+    "base_url": "https://models.example\\v1",
+    "api_mode": "chat_completions",
+    "expected": null
+  },
+  {
+    "name": "embedded whitespace",
+    "base_url": "https://models.example/v 1",
+    "api_mode": "chat_completions",
+    "expected": null
+  }
+]

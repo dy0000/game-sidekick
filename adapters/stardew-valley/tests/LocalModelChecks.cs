@@ -43,10 +43,51 @@ internal static class LocalModelChecks {
         using(var respChat=JsonDocument.Parse("{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"{\\\"reply\\\":\\\"好的，马上去！\\\"}\"}]}]}")) {
             check(FarmhandPlanner.ParseResponsesText(respChat.RootElement).Contains("马上去"),"Responses text parser extracts output_text from message content");
         }
-        var offlineMem=new HttpSidekickMemory("http://127.0.0.1:1","ns:test");
+        using var handler=new DelayedMemoryHandler();
+        using var client=new HttpClient(handler);
+        var memory=new HttpSidekickMemory("http://memory.invalid","ns:test",client:client);
+        var first=Task.Run(()=>memory.Recall("valley",1));
+        try {
+            check(first.Wait(TimeSpan.FromSeconds(2))&&first.Result.Length==0,
+                "HTTP memory recall returns before the HTTP handler releases its response");
+            check(handler.Started.Task.Wait(TimeSpan.FromSeconds(2)),"HTTP memory starts the background recall");
+            var local=new FarmhandMemory(null);
+            var hybrid=new HybridSidekickMemory(local,memory);
+            local.Note(1,"find","valley local note");
+            check(hybrid.Recall("valley",1).SingleOrDefault()?.Text=="valley local note"&&handler.Calls==1,
+                "hybrid recall returns local notes immediately and shares one in-flight remote read");
+        } finally {
+            handler.Release.TrySetResult(true);
+        }
+        check(SpinWait.SpinUntil(()=>memory.Recall("valley",1).Any(e=>e.Text=="valley remote note"),TimeSpan.FromSeconds(2)),
+            "HTTP memory returns the cached remote note after the background response");
+
+        using var offlineClient=new HttpClient(new UnavailableMemoryHandler());
+        var warning=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var offlineMem=new HttpSidekickMemory("http://memory.invalid","ns:test",warn:message=>warning.TrySetResult(message),client:offlineClient);
         check(!offlineMem.InCooldown,"HTTP memory starts outside cooldown");
-        offlineMem.Note(1,"find","test 1");
-        offlineMem.Note(1,"find","test 2");
-        check(offlineMem.InCooldown,"HTTP memory enters short cooldown after repeated failures to protect game loop");
+        bool queued=offlineMem.Note(1,"find","test");
+        check(queued&&warning.Task.Wait(TimeSpan.FromSeconds(2))&&offlineMem.InCooldown&&
+            warning.Task.Result.Contains("15 seconds",StringComparison.Ordinal)&&!offlineMem.Note(1,"find","during cooldown"),
+            "HTTP memory logs a failed background write and enters a 15-second cooldown");
+    }
+
+    private sealed class DelayedMemoryHandler : HttpMessageHandler {
+        internal readonly TaskCompletionSource<bool> Started=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource<bool> Release=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int calls;
+        internal int Calls=>Volatile.Read(ref calls);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken) {
+            Interlocked.Increment(ref calls);
+            Started.TrySetResult(true);
+            await Release.Task.WaitAsync(cancellationToken);
+            return new(System.Net.HttpStatusCode.OK){Content=new StringContent("{\"entries\":[{\"day\":1,\"kind\":\"find\",\"text\":\"valley remote note\"}]}")};
+        }
+    }
+
+    private sealed class UnavailableMemoryHandler : HttpMessageHandler {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken)=>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable));
     }
 }

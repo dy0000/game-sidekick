@@ -185,8 +185,8 @@ internal static class FarmhandChecks {
             var (cur3,evs3)=ring.ReadAfter(20,50);
             check(evs3.Length==0&&cur3==20,"coop bridge v1: EventRing empty tail preserves cursor");
 
-            // 12. CoopBridge/v1 ReceiptBook idempotency & eviction
-            var book=new CoopReceiptBook(capacity:16);
+            // 12. CoopBridge/v1 contract and session receipt history
+            var book=new CoopReceiptBook();
             var rFirst=book.Record(new CoopCommandReceipt("coop-bridge/v1","cmd-1","sess-a","committed",null,"pause","100","ord-1","pause_sent",1000));
             var rDup=book.Record(new CoopCommandReceipt("coop-bridge/v1","cmd-1","sess-a","rejected","dup","pause","100",null,"should_not_overwrite",2000));
             check(rDup.CommandStatus=="committed"&&rDup.OrderId=="ord-1","coop bridge v1: ReceiptBook preserves first receipt idempotently");
@@ -197,6 +197,31 @@ internal static class FarmhandChecks {
             book.ApplyOrderAck("ord-b-1",false,"guest_not_ready","paused",2100);
             check(book.TryGet("sess-b","cmd-1",out var after)&&after!.RejectionCode=="guest_not_ready"&&
                 book.TryGet("sess-a","cmd-1",out var old)&&old!.CommandStatus=="committed","coop bridge v1: order ACK only updates its own session");
+
+            check(CoopBridgeContract.ControlOps.OrderBy(op=>op,StringComparer.Ordinal).SequenceEqual(new[]{
+                "advise","pause","resume","set_auto_summon","set_budget","set_goal","set_perms","set_play_along","summon"
+            }),"coop bridge v1: capabilities advertise exactly the implemented ops");
+            using(var doc=JsonDocument.Parse(CoopBridgeContract.EncodeReceipt(rFirst with{PeerId=null,OrderId=null,Detail=""}))) {
+                var receipt=doc.RootElement;
+                check(!receipt.TryGetProperty("rejection_code",out _)&&!receipt.TryGetProperty("peer_id",out _)&&
+                    !receipt.TryGetProperty("order_id",out _)&&!receipt.TryGetProperty("detail",out _)&&
+                    receipt.GetProperty("command_id").GetString()=="cmd-1","coop bridge v1: receipt omits absent optional strings");
+            }
+            using(var doc=JsonDocument.Parse(CoopBridgeContract.EncodeUnknownReceipt("missing"))) {
+                var receipt=doc.RootElement;
+                check(receipt.EnumerateObject().Count()==3&&receipt.GetProperty("protocol").GetString()=="coop-bridge/v1"&&
+                    receipt.GetProperty("command_id").GetString()=="missing"&&receipt.GetProperty("unknown").GetBoolean(),
+                    "coop bridge v1: unknown receipt keeps the Studio response shape");
+            }
+            foreach(string json in new[]{"{}","{\"command_id\":\"\"}","{\"command_id\":null}","{\"command_id\":17}"}) {
+                using var request=JsonDocument.Parse(json);
+                bool rejected=false;
+                try{CoopBridgeContract.RequireCommandId(request.RootElement);}
+                catch(SidekickActionException e) when(e.Code=="command_id_required"){rejected=true;}
+                check(rejected,"coop bridge v1: missing or invalid command_id rejected: "+json);
+            }
+            using(var request=JsonDocument.Parse("{\"command_id\":\"cmd-ok\"}"))
+                check(CoopBridgeContract.RequireCommandId(request.RootElement)=="cmd-ok","coop bridge v1: explicit command_id is retained");
 
             // 13. CoopEventNotice preserves null CacheReadTokens (never fabricated as 0)
             var noticeEnv=CoopProtocol.Pack("event_notice","s1",9,new CoopEventNotice("usage","call","req-1","deepseek",500,null,1));
@@ -241,6 +266,15 @@ internal static class FarmhandChecks {
             book.Record(new CoopCommandReceipt("coop-bridge/v1","cmd-acc-2","sess-a","accepted",null,"set_goal","101","ord-acc-2","goal_dispatched",3200));
             var rRej=book.ApplyOrderAck("ord-acc-2",false,"invalid_goal","running",3300);
             check(rRej!=null&&rRej.CommandStatus=="rejected"&&rRej.RejectionCode=="invalid_goal","coop bridge v1: negative peer order_ack transitions receipt to rejected with reason");
+
+            check(book.Record(rAcc)==rConf,"coop bridge v1: replay returns the current receipt after ACK");
+            for(int n=0;n<199;n++)book.Record(rFirst with{CommandId=$"later-{n}",OrderId=null});
+            check(!book.TryGet("sess-a","cmd-acc-1",out _)&&book.ApplyOrderAck("ord-acc-1",true,null,null,3400)==null&&
+                book.TryGet("sess-a","cmd-acc-2",out var retained)&&retained==rRej&&book.TryGet("sess-a","later-198",out _),
+                "coop bridge v1: keeps the most recent 200 receipts and evicts old ACK bindings");
+            book.BeginSession("sess-c");
+            check(!book.TryGet("sess-a","cmd-acc-2",out _)&&book.ApplyOrderAck("ord-acc-2",true,null,null,3400)==null,
+                "coop bridge v1: rotating the session drops receipts and their ACK bindings");
 
             // 17. Live permission revocation guard (active jobs & chest lock callbacks)
             var revPerms=new CoopPermissions{AllowStorage=false,AllowSpending=false,AllowMining=false,AllowHarvest=false,DailyGoldLimit=0};
@@ -294,12 +328,20 @@ internal static class FarmhandChecks {
             check(FarmhandPrompt.EffectiveBiasKey("海风钓手","fish")=="fish"&&FarmhandPrompt.PersonaBias("海风钓手","fish").Contains("钓鱼"),"coop custom persona: explicit idle bias override drives offline/LLM preference");
 
             // 20. Auto dual-launch & auto-summon guard policy
-            check(CoopAutoSummonPolicy.ShouldAutoSummonOnHostLoad(true,true,false,false,1,0,0)=="summon","coop auto-summon: host with >=1 cabin and 0 peers triggers automatic summon");
-            check(CoopAutoSummonPolicy.ShouldAutoSummonOnHostLoad(true,true,true,false,1,0,0)=="skip_child_process","coop auto-summon: auto-summoned child never recursively summons");
+            string AutoSummon(bool enabled,bool child,int cabins,int peers=0,int processes=0)=>
+                CoopAutoSummonPolicy.ShouldAutoSummonOnHostLoad(true,enabled,child,
+#if SIDEKICK_LAB
+                    false,
+#endif
+                    cabins,peers,processes);
+            check(AutoSummon(true,false,1)=="summon","coop auto-summon: host with >=1 cabin and 0 peers triggers automatic summon");
+            check(AutoSummon(true,true,1)=="skip_child_process","coop auto-summon: auto-summoned child never recursively summons");
+#if SIDEKICK_LAB
             check(CoopAutoSummonPolicy.ShouldAutoSummonOnHostLoad(true,true,false,true,1,0,0)=="skip_lab","coop auto-summon: EnableLab skips automatic spawning");
-            check(CoopAutoSummonPolicy.ShouldAutoSummonOnHostLoad(true,true,false,false,0,0,0)=="need_cabin","coop auto-summon: 0 cabins asks player to build a cabin first");
-            check(CoopAutoSummonPolicy.ShouldAutoSummonOnHostLoad(true,true,false,false,2,1,1)=="already_present","coop auto-summon: skips when a partner is already online or launching");
-            check(CoopAutoSummonPolicy.ShouldAutoSummonOnHostLoad(true,false,false,false,1,0,0)=="skip_disabled","coop auto-summon: respects CoopAutoSummon=false");
+#endif
+            check(AutoSummon(true,false,0)=="need_cabin","coop auto-summon: 0 cabins asks player to build a cabin first");
+            check(AutoSummon(true,false,2,1,1)=="already_present","coop auto-summon: skips when a partner is already online or launching");
+            check(AutoSummon(false,false,1)=="skip_disabled","coop auto-summon: respects CoopAutoSummon=false");
             var can1=CoopAutoSummonPolicy.CanSummonAnother(true,false,2,1,0);
             var full=CoopAutoSummonPolicy.CanSummonAnother(true,false,2,1,1);
             check(can1.Ok&&!full.Ok&&full.Code=="cabins_full","coop auto-summon: manual summon allows up to cabinCount and blocks when full");

@@ -1,6 +1,7 @@
 """End-to-end tests for SidekickClient Python SDK and MCP stdio server against a mock CoopBridge/v1 HTTP host."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
@@ -9,6 +10,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from sdk.mcp import server as mcp_server
 from sdk.python.game_sidekick import SidekickClient
@@ -102,6 +104,14 @@ class SdkAndMcpTest(unittest.TestCase):
         self.assertEqual(chat["command_status"], "committed")
 
     def test_mcp_rpc_initialize_list_and_call(self) -> None:
+        stdin = io.StringIO('{"broken":\n{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
+        stdout = io.StringIO()
+        with patch.object(sys, "stdin", stdin), patch.object(sys, "stdout", stdout):
+            mcp_server.main()
+        error, ping = map(json.loads, stdout.getvalue().splitlines())
+        self.assertEqual((error["id"], error["error"]["code"]), (None, -32700))
+        self.assertEqual(ping["result"], {})
+
         init = mcp_server.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}})
         self.assertEqual(init["result"]["serverInfo"]["name"], "game-sidekick")
 

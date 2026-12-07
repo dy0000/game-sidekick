@@ -9,9 +9,12 @@ namespace Together;
 
 public interface ICompanionControl {
     string GetState(); string GetMap(string actorId); string StartAction(string request);
-    string PollAction(string id); string CancelAction(string id); string PrepareLab(); void Reset();
+    string PollAction(string id); string CancelAction(string id); void Reset();
+#if SIDEKICK_LAB
+    string PrepareLab();
     void LabDualBodyWalk(string name,int x,int y,bool active);
     void LabDualBodyCollectWalk(string name,float x,float y,int offsetX,int offsetY);
+#endif
     string ConfigureFarm(string json); NPC? GetCharacter(string name); bool ResumeDay(string name); bool AttachCustomCompanion(string name); bool SuspendCustomCompanion(string name);
 }
 public sealed partial class Config {
@@ -83,9 +86,6 @@ public sealed partial class ModEntry:Mod {
     private int generation,pendingGeneration;
     private DateTime autoAt=DateTime.UtcNow.AddSeconds(30);
     private double slowTick;
-    private string? capturePath;
-    private int recordingFrame=-1;
-    private DateTime recordingAt;
     private bool canPersist=true;
     private SpriteFont? font;
     private readonly Dictionary<string,(string Text,DateTime Until)> bubbles=new();
@@ -103,6 +103,7 @@ public sealed partial class ModEntry:Mod {
         return person;
     }
     public override void Entry(IModHelper helper) {
+        BoundaryLog.Warn=message=>Monitor.LogOnce(message,LogLevel.Warn);
         Settings=helper.ReadConfig<Config>();
         string modVersion=ModManifest.Version.ToString();
         coopFarmhand=new FarmhandCompanion(helper,Monitor,ModManifest.UniqueID,modVersion,Settings,CoopEvents);
@@ -124,7 +125,9 @@ public sealed partial class ModEntry:Mod {
         SetupAutoplay();
         SetupStudio();
         SetupAgentOverlay();
-        SetupLabVideo();
+#if SIDEKICK_LAB
+        SetupLab();
+#endif
         NativeQuestIdentity.Install(ModManifest.UniqueID);
         helper.Events.GameLoop.GameLaunched+=(_,_)=>{
             api=helper.ModRegistry.GetApi<ICompanionControl>("ThaliaFawnheart.TheStardewSquad");
@@ -133,7 +136,7 @@ public sealed partial class ModEntry:Mod {
         helper.Events.GameLoop.SaveLoaded+=(_,_)=>{if(!Context.IsMultiplayer)Load();};
         helper.Events.GameLoop.DayEnding+=(_,_)=>{if(!Context.IsMultiplayer)CheckpointJobs();};
         helper.Events.GameLoop.Saving+=(_,_)=>{if(!Context.IsMultiplayer&&canPersist){SaveCustomPartner();ArchiveCompanionCheckpoint();Helper.Data.WriteSaveData("together-v2",Data);}};
-        helper.Events.GameLoop.ReturnedToTitle+=(_,_)=>{StopLabVideo();ResetAgentRuntime();playerExecutor.ClearWorld();generation++;pending=null;api?.Reset();Data=new();ResetKnowledge();};
+        helper.Events.GameLoop.ReturnedToTitle+=(_,_)=>{ResetAgentRuntime();playerExecutor.ClearWorld();generation++;pending=null;api?.Reset();Data=new();ResetKnowledge();};
         helper.Events.GameLoop.DayStarted+=(_,_)=>{
             if(Context.IsMultiplayer)return;
             foreach(var p in Data.People.Values) {p.NewDay(Game1.Date.TotalDays);if(p.Job?.Status=="paused" && p.Job.Origin=="autonomous")p.Job.Status="active";}
@@ -158,7 +161,6 @@ public sealed partial class ModEntry:Mod {
             }
         };
         helper.Events.GameLoop.UpdateTicked+=Update;
-        helper.Events.Display.Rendered+=(_,_)=>RenderDualBodyProbe();
         helper.Events.Display.RenderedWorld+=(_,e)=>{
             if(!Context.IsWorldReady)return;
             foreach(var pair in bubbles.Where(p=>p.Value.Until>DateTime.UtcNow)) {
@@ -185,7 +187,6 @@ public sealed partial class ModEntry:Mod {
             e.SpriteBatch.Draw(Game1.staminaRect,new Rectangle(16,Game1.uiViewport.Height-53,Math.Min(1180,Game1.uiViewport.Width-32),38),new Color(28,44,42)*.88f);
             e.SpriteBatch.DrawString(Font,text,new Vector2(28,Game1.uiViewport.Height-47),new Color(246,235,211),0,Vector2.Zero,.8f,SpriteEffects.None,1);
         };
-        helper.Events.Display.Rendered+=(_,_)=>Capture();
         helper.ConsoleCommands.Add("together_open","Open Together panel.",(_,_)=>Open());
         helper.ConsoleCommands.Add("together_close","Close Together panel.",(_,_)=>{if(Game1.activeClickableMenu is CompanionMenu or EncyclopediaMenu)Game1.exitActiveMenu();});
         helper.ConsoleCommands.Add("together_auto","Toggle autonomous proposals.",(_,_)=>ToggleAuto());
@@ -201,53 +202,14 @@ public sealed partial class ModEntry:Mod {
         helper.ConsoleCommands.Add("together_resume","Resume a saved or waiting promise.",(_,_)=>Resume());
         helper.ConsoleCommands.Add("together_farm","Share recurring farm care.",(_,_)=>{if(Context.IsWorldReady)AddFarmProject();});
         helper.ConsoleCommands.Add("together_bundle","Plan next incomplete bundle from real save data.",(_,_)=>{if(Context.IsWorldReady)AddBundleProject();});
-        helper.ConsoleCommands.Add("together_lab_cleanup","Remove the dedicated homeless animal fixture before overnight checks.",(_,_)=>{
-            if(Settings.EnableLab && Context.IsWorldReady && Game1.player.Name=="AgentLab")Game1.getFarm().animals.Remove(-449404282);
-        });
-        helper.ConsoleCommands.Add("together_lab_resource","AgentLab-only resource failure fixtures: reserve/unreserve/full/empty/unmark/restore.",(_,args)=>{
-            if(!Settings.EnableLab || !Context.IsWorldReady || Game1.player.Name!="AgentLab")return;
-            string mode=args.FirstOrDefault()??"";
-            var objects=Game1.getFarm().objects;
-            if(mode=="reserve")Data.Projects.Add(new(){Kind="lab-reserve",Needs=new(){new(){Item="(O)378",Count=10,Quality=0}}});
-            if(mode=="unreserve")Data.Projects.RemoveAll(p=>p.Kind=="lab-reserve");
-            if(objects.TryGetValue(new Vector2(50,26),out var o) && o is StardewValley.Objects.Chest output) {
-                if(mode=="empty")output.Items.Clear();
-                if(mode=="full"){output.Items.Clear();for(int i=0;i<36;i++)output.Items.Add(ItemRegistry.Create("(O)390",999));}
-            }
-            if(objects.TryGetValue(new Vector2(44,26),out var s) && s is StardewValley.Objects.Chest supply && mode is "unmark" or "restore")
-                supply.modData["stardewagent.together/chest-role"]=mode=="unmark"?"none":"supplies";
-            RefreshFacts(true);
-        });
-        helper.ConsoleCommands.Add("together_life_tick","AgentLab-only trigger a fresh autonomous decision.",(_,_)=>{
-            if(Settings.EnableLab && Context.IsWorldReady && Game1.player.Name=="AgentLab") {autoAt=DateTime.MinValue;Current.Life.LastDecisionMinute=-1000;TickLife();}
-        });
         helper.ConsoleCommands.Add("together_status","Print sanitized Together status.",(_,_)=>Monitor.Log(StatusJson(),LogLevel.Info));
-        helper.ConsoleCommands.Add("together_record","AgentLab-only capture 120 world frames at 10 fps.",(_,_)=>{
-            if(Settings.EnableLab && Context.IsWorldReady && Game1.player.Name=="AgentLab") {recordingFrame=0;recordingAt=DateTime.MinValue;}
-        });
-        helper.ConsoleCommands.Add("together_capture","Save a development screenshot in the Mod's screenshots folder.",(_,_)=>{
-            if(Settings.EnableLab && Context.IsWorldReady && Game1.player.Name=="AgentLab") capturePath=Path.Combine(Helper.DirectoryPath,"screenshots","panel.png");
-        });
-        helper.ConsoleCommands.Add("together_lab_ui","AgentLab-only Chinese panel rendering check: chat/persona/history.",(_,args)=>{
-            if(!Settings.EnableLab || !Context.IsWorldReady || Game1.player.Name!="AgentLab")return;
-            Game1.exitActiveMenu();
-            LocalizedContentManager.CurrentLanguageCode=LocalizedContentManager.LanguageCode.zh;
-            Game1.activeClickableMenu=new CompanionMenu(this,args.FirstOrDefault() switch {"persona"=>1,"history"=>2,"life"=>3,"farm"=>4,_=>0});
-        });
-        helper.ConsoleCommands.Add("together_lab_plan","AgentLab-only deterministic integration plan: skill[:count] ...",(_,args)=>{
-            if(!Settings.EnableLab || !Context.IsWorldReady || Game1.player.Name!="AgentLab")return;
-            try {
-                var d=new Decision {decision="negotiate",speech="我们来试试这个小约定。",title="测试小约定",steps=args.Select(s=>new Step {skill=s.Split(':')[0],count=s.Contains(':')?int.Parse(s.Split(':')[1]):1}).ToList()};
-                Current.Proposal=Decision.Parse(JsonSerializer.Serialize(d));AcceptProposal(false);
-            }catch(Exception){Notice="测试计划不合法。";}
-        });
     }
     private void Load() {
         agentSaveEpoch=Guid.NewGuid().ToString("N");
         ResetAgentRuntime();playerExecutor.ClearWorld();generation++;pending=null;canPersist=true;api?.Reset();
         ResetKnowledge();
         try{Data=Helper.Data.ReadSaveData<SaveData>("together-v2") ?? (File.Exists(SavePath)?JsonSerializer.Deserialize<SaveData>(File.ReadAllText(SavePath))??new():new());}
-        catch{Data=new();canPersist=false;Notice="同行记录无法读取，本次暂停写入以保留原文件。";return;}
+        catch(Exception boundaryError) when(boundaryError is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException or Newtonsoft.Json.JsonException){BoundaryLog.Failure("Load companion save",boundaryError);Data=new();canPersist=false;Notice="同行记录无法读取，本次暂停写入以保留原文件。";return;}
         if(Data.SchemaVersion>6){canPersist=false;Notice="这是更新版本的同行记录，请先更新 Mod；本次不覆盖它。";return;}
         Data.SchemaVersion=6;Data.Autoplay.Schedule.Suspend();Data.Autoplay.ReconcileSleep(Game1.Date.TotalDays);
         AttachMemoryArchive();
@@ -261,10 +223,12 @@ public sealed partial class ModEntry:Mod {
         try {
             foreach(var actor in World().GetProperty("actors").EnumerateArray())
                 if(actor.GetProperty("name").GetString()!=PartnerName&&Data.People.ContainsKey(actor.GetProperty("name").GetString()!))Request(actor.GetProperty("id").GetString()!,"follow");
-        }catch{Notice="队伍尚未就绪；靠近队友后可重新邀请。";}
+        }catch(Exception boundaryError) when(boundaryError is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException){BoundaryLog.Failure("Restore companion follow",boundaryError);Notice="队伍尚未就绪；靠近队友后可重新邀请。";}
         EnsureBudget();autoAt=DateTime.UtcNow.AddSeconds(30);
         Helper.GameContent.InvalidateCache("Data/Characters");EnsureCustomPartner(true);
+#if SIDEKICK_LAB
         if(Settings.EnableLab)Game1.options.pauseWhenOutOfFocus=false;
+#endif
         ResumeNativeCheckpoint();
     }
     // State is committed by SMAPI's Saving event together with the game save.
@@ -274,7 +238,7 @@ public sealed partial class ModEntry:Mod {
     public string[] Names() {
         if(!Context.IsWorldReady)return Array.Empty<string>();
         var names=new HashSet<string>();
-        try{foreach(var actor in World().GetProperty("actors").EnumerateArray())names.Add(actor.GetProperty("name").GetString()!);}catch{}
+        try{foreach(var actor in World().GetProperty("actors").EnumerateArray())names.Add(actor.GetProperty("name").GetString()!);}catch(Exception boundaryError) when(boundaryError is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException){BoundaryLog.Failure("Read companion names",boundaryError);}
         foreach(var npc in Game1.currentLocation.characters.Where(n=>!n.IsMonster && Vector2.Distance(n.Tile,Game1.player.Tile)<=8)) names.Add(npc.Name);
         if(names.Count==0)names.Add(Data.Selected);
         return names.OrderBy(n=>n).ToArray();
@@ -303,10 +267,10 @@ public sealed partial class ModEntry:Mod {
     public void Recruit() {
         if(!Connected || !Context.IsWorldReady)return;
         try{Request(Selected,"recruit");Current.DailyCompanion=true;Say(Selected,"那就一起走吧。今天想先做什么？");Notice="已邀请同行。";}
-        catch(Exception){Notice="暂时无法邀请：请靠近角色，并检查队伍人数与角色日程。";}
+        catch(Exception error) when(error is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException){BoundaryLog.Failure("Recruit companion",error);Notice="暂时无法邀请：请靠近角色，并检查队伍人数与角色日程。";}
     }
     public void Dismiss() {
-        Current.DailyCompanion=false;Cancel();try{var a=Actor(World(),Selected);if(a.HasValue)Request(a.Value.GetProperty("id").GetString()!,"dismiss");Notice="伙伴开始沿路返回自己的日程地点，到达后结束同行。";}catch{Notice="暂时不能结束同行。";}
+        Current.DailyCompanion=false;Cancel();try{var a=Actor(World(),Selected);if(a.HasValue)Request(a.Value.GetProperty("id").GetString()!,"dismiss");Notice="伙伴开始沿路返回自己的日程地点，到达后结束同行。";}catch(Exception boundaryError) when(boundaryError is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException){BoundaryLog.Failure("Dismiss companion",boundaryError);Notice="暂时不能结束同行。";}
     }
     public void Send(string message,bool autonomous=false) {
         if(!Context.IsWorldReady || !Connected || string.IsNullOrWhiteSpace(message))return;
@@ -316,7 +280,7 @@ public sealed partial class ModEntry:Mod {
         if(Thinking){Notice="等我把这句话想完，或点停止。";return;}
         if(message.Length>400){Notice="一句话最多 400 字。";return;}
         EnsureBudget();if(Data.Calls>=Math.Clamp(Settings.MaxCallsPerDay,1,100)){Notice="今天的聊天额度用完啦，仍可继续约定和使用快捷活动。";return;}
-        JsonElement world;try{world=World();}catch{Notice="游戏状态暂不可用。";return;}
+        JsonElement world;try{world=World();}catch(Exception boundaryError) when(boundaryError is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException){BoundaryLog.Failure("Read companion world",boundaryError);Notice="游戏状态暂不可用。";return;}
         RefreshFacts();pendingGoalWork=null;pendingAutonomous=false;pendingOptions.Clear();
         var person=Current; var actor=Actor(world,Selected);
         if(!autonomous){AddLine(person.Chat,"你",message);person.Social.Reply(message,Game1.Date.TotalDays);}
@@ -383,19 +347,19 @@ public sealed partial class ModEntry:Mod {
         generation++;pending=null;pendingGoalWork=null;pendingKnowledge=false;Current.Proposal=null;Current.ProposalAutonomous=false;
         var job=Current.Job;
         Current.Life.Suspended.Clear();Current.Life.LastDecisionMinute=Minute;
-        if(job?.TravelCommand!=null){api!.CancelAction(job.TravelCommand);job.TravelCommand=null;}
+        if(job?.TravelCommand!=null){api?.CancelAction(job.TravelCommand);job.TravelCommand=null;}
         if(job!=null && job.Status is "active" or "waiting" or "paused") {
-            if(job.Command!=null)try{
-                using var result=JsonDocument.Parse(api!.CancelAction(job.Command));
+            if(job.Command!=null&&api!=null)try{
+                using var result=JsonDocument.Parse(api.CancelAction(job.Command));
                 if(result.RootElement.GetProperty("status").GetString()=="succeeded")ApplyResult(Selected,Current,result.RootElement);
                 else RecordInterrupted(Current,job,result.RootElement);
-            }catch{}
+            }catch(Exception boundaryError) when(boundaryError is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException){BoundaryLog.Failure("Cancel companion job",boundaryError);}
             if(job.Status!="fulfilled") {
                 job.Status="cancelled";job.Command=null;job.Detail="由玩家结束";
                 AddLine(Current.Memories,"取消",$"{job.Title}，结束前完成 {job.Completed} 个步骤动作。");
             }
         }
-        try{var actor=Actor(World(),Selected);if(actor.HasValue)Request(actor.Value.GetProperty("id").GetString()!,"follow");}catch{}
+        try{var actor=Actor(World(),Selected);if(actor.HasValue)Request(actor.Value.GetProperty("id").GetString()!,"follow");}catch(Exception boundaryError) when(boundaryError is System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException){BoundaryLog.Failure("Resume companion follow",boundaryError);}
         Notice="已停止当前约定，恢复跟随。";Persist();
     }
     public void Resume(){if(Current.Job?.Status is "paused" or "waiting"){if(!Actor(World(),Selected).HasValue){Notice="先邀请同行，我们再继续之前的约定。";return;}Current.Job.Status="active";Current.Job.Command=null;Current.Job.WaitingSeconds=0;Notice="继续之前的约定。";Persist();}}
@@ -408,16 +372,19 @@ public sealed partial class ModEntry:Mod {
         try {UpdateCore(sender,e);}finally {ProfileFrame((System.Diagnostics.Stopwatch.GetTimestamp()-started)*1000.0/System.Diagnostics.Stopwatch.Frequency);}
     }
     private void UpdateCore(object? sender,UpdateTickedEventArgs e) {
-        if(api==null || !canPersist)return;
+        if(!canPersist)return;
         if(TickPriorityMenu())return;
         if(!Context.IsWorldReady)return;
+#if SIDEKICK_LAB
         if(TickDualBodyProbe())return;
+#endif
         Data.Knowledge.Visited.Add(Game1.currentLocation.NameOrUniqueName);
         long stage=System.Diagnostics.Stopwatch.GetTimestamp();Knowledge.Tick();FrameStage("knowledge",ref stage);
         TickMemoryReflection();
         TickAutoplay();
-        if(AutoplayRunning||SinglePlayerMode)return;
-        CompleteReply();
+        if(AutoplayRunning)return;
+        if(pendingKnowledge||!SinglePlayerMode)CompleteReply();
+        if(api==null||SinglePlayerMode)return;
         foreach(var pair in Data.People.Where(p=>p.Value.Job?.Command!=null).ToArray())Poll(pair.Key,pair.Value);
         slowTick+=Game1.currentGameTime.ElapsedGameTime.TotalSeconds;
         if(slowTick<1)return;slowTick=0;
@@ -471,7 +438,7 @@ public sealed partial class ModEntry:Mod {
             var result=Request(a.GetProperty("id").GetString()!,step.skill,target,job.RemainingSeconds??(step.skill=="rest"?20:30));
             job.Command=result.GetProperty("command_id").GetString();job.Status="active";job.Detail="";job.WaitingSeconds=0;Persist();
             ApplyResult(name,person,result);
-        }catch(Exception){Wait(name,person,"暂时无法行动，先靠近我，或换个位置。");}
+        }catch(Exception e){BoundaryLog.Failure("Start companion job",e);Wait(name,person,"暂时无法行动，先靠近我，或换个位置。");}
     }
     private void Wait(string name,Companion person,string detail) {
         var job=person.Job!;job.WaitingSeconds++;
@@ -480,7 +447,7 @@ public sealed partial class ModEntry:Mod {
     }
     private void Poll(string name,Companion person) {
         try{using var doc=JsonDocument.Parse(api!.PollAction(person.Job!.Command!));ApplyResult(name,person,doc.RootElement);}
-        catch{Fail(name,person,"任务连接中断，未确认完成。");}
+        catch(Exception e){BoundaryLog.Failure("Poll companion job",e);Fail(name,person,"任务连接中断，未确认完成。");}
     }
     private void ApplyResult(string name,Companion person,JsonElement result) {
         var job=person.Job!;string status=result.GetProperty("status").GetString()!;
@@ -563,28 +530,4 @@ public sealed partial class ModEntry:Mod {
         if(list.Count>60)list.RemoveRange(0,list.Count-60);
     }
     public string StatusJson()=>JsonSerializer.Serialize(new{autoplay=AutoplayDiagnostics(),event_up=Game1.eventUp,menu=Game1.activeClickableMenu?.GetType().Name,selected=Selected,thinking=Thinking,notice=Notice,person=Current,people=Data.People,projects=Data.Projects,shared_goals=Data.SharedGoals,facts=Facts,today=Data.Today,farm_policy=Data.FarmPolicy,performance=Performance(),reservations=Data.Reservations,pace=Data.Pace,calls=Data.Calls,tokens=Data.Tokens});
-    private void Capture() {
-        if(recordingFrame>=0 && DateTime.UtcNow>=recordingAt && Context.IsWorldReady) {
-            try {
-                var target=Game1.game1.screen;
-                if(target!=null){string folder=Path.Combine(Helper.DirectoryPath,"screenshots","motion");Directory.CreateDirectory(folder);
-                    using var output=File.Create(Path.Combine(folder,$"frame{recordingFrame:0000}.png"));target.SaveAsPng(output,target.Width,target.Height);
-                    recordingFrame++;recordingAt=DateTime.UtcNow.AddMilliseconds(100);
-                    if(recordingFrame>=120){recordingFrame=-1;Monitor.Log("Saved 120 world frames for motion review.",LogLevel.Info);}}
-            }catch{recordingFrame=-1;Monitor.Log("Motion capture unavailable.",LogLevel.Warn);}
-        }
-        if(capturePath==null)return;string path=capturePath;capturePath=null;
-        try {
-            // Stardew draws UI into a separate render target before compositing it.
-            if(Game1.game1.uiScreen is { } ui) {
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);using var output=File.Create(path);ui.SaveAsPng(output,ui.Width,ui.Height);
-                Monitor.Log("Saved Together UI render target.",LogLevel.Info);return;
-            }
-            var device=Game1.game1.GraphicsDevice;int w=device.PresentationParameters.BackBufferWidth,h=device.PresentationParameters.BackBufferHeight;
-            var colors=new Color[w*h];device.GetBackBufferData(colors);
-            using var image=new Texture2D(device,w,h);image.SetData(colors);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);using var stream=File.Create(path);image.SaveAsPng(stream,w,h);
-            Monitor.Log("Saved Together panel screenshot.",LogLevel.Info);
-        }catch{Monitor.Log("Screenshot unavailable in this graphics mode.",LogLevel.Warn);}
-    }
 }
