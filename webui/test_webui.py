@@ -431,6 +431,42 @@ class WebUITest(unittest.TestCase):
             br.shutdown()
             br.server_close()
 
+    def test_dst_voice_commands_reach_the_dst_partner(self) -> None:
+        game = "dont-starve-together"
+        bridge = self.state.dst_bridge
+        sync = {
+            "session_id": "dst-voice",
+            "world_id": "dst-voice-world",
+            "peers": [{"actor_id": "p1", "name": "小麦"}, {"actor_id": "p2", "name": "阿渔"}],
+        }
+        bridge.handle_game_sync(sync)
+        for spoken, key, enabled, peer_name, peer_id in (
+            ("开启战斗", "combat", True, None, "p1"),
+            ("关闭挖矿", "mine", False, None, "p1"),
+            ("关闭存箱", "store", False, None, "p1"),
+            ("阿渔开启砍树", "chop", True, "阿渔", "p2"),
+        ):
+            with self.subTest(spoken=spoken):
+                body = {"game": game, "text": spoken}
+                if peer_name is None:
+                    body["peer_id"] = peer_id
+                _, result = self.req("POST", "/api/voice/dispatch", body)
+                self.assertEqual(result["intent"].get("target_peer"), peer_name)
+                self.assertEqual(result["receipt"]["command_status"], "accepted")
+                order, = bridge.handle_game_sync(sync)["orders"]
+                self.assertEqual((order["op"], order["peer_id"], order["key"], order["enabled"]),
+                                 ("set_perms", peer_id, key, enabled))
+
+        for spoken in ("一起行动", "各自行动", "回营地", "做饭", "给我 5 个木头", "把物资给我",
+                       "查背包", "背包", "钓鱼", "挖树桩", "今天去哪", "今天去哪儿？", "附近有什么",
+                       "走吧", "换个地方", "算了"):
+            with self.subTest(spoken=spoken):
+                _, result = self.req("POST", "/api/voice/dispatch", {"game": game, "text": "阿渔" + spoken})
+                self.assertEqual(result["receipt"]["command_status"], "accepted")
+                order, = bridge.handle_game_sync(sync)["orders"]
+                self.assertEqual((order["op"], order["peer_id"], order["mode"], order["text"]),
+                                 ("player_chat", "p2", "advice", spoken))
+
     def test_background_voice_daemon_and_wake_word(self) -> None:
         import voice_daemon as vd
 

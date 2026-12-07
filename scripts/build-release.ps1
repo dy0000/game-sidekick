@@ -21,7 +21,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $stage = Join-Path $OutputDir "GameSidekick-StardewValley-v$version"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-New-Item -ItemType Directory -Force "$stage\Mods\Together\third-party", "$stage\Mods\AgentBridge", "$stage\sdk\python", "$stage\sdk\mcp", "$stage\webui" | Out-Null
+New-Item -ItemType Directory -Force "$stage\Mods\Together\third-party", "$stage\Mods\AgentBridge", "$stage\hub", "$stage\sdk\python", "$stage\sdk\mcp", "$stage\webui" | Out-Null
 
 # Stage Together
 Copy-Item (Join-Path $sdvDir "mod\Together\bin\Release\net6.0\Together.dll") "$stage\Mods\Together\Together.dll" -Force
@@ -44,6 +44,10 @@ $installSh = ([System.IO.File]::ReadAllText((Join-Path $sdvDir "installer\instal
 [System.IO.File]::WriteAllText("$stage\install.sh", $installSh, $utf8NoBom)
 $uninstallSh = ([System.IO.File]::ReadAllText((Join-Path $sdvDir "installer\uninstall.sh"), $utf8NoBom)) -replace "`r`n", "`n"
 [System.IO.File]::WriteAllText("$stage\uninstall.sh", $uninstallSh, $utf8NoBom)
+Copy-Item (Join-Path $repoRoot "hub\__init__.py") "$stage\hub\" -Force
+Copy-Item (Join-Path $repoRoot "hub\memory.py") "$stage\hub\" -Force
+Copy-Item (Join-Path $repoRoot "hub\brain.py") "$stage\hub\" -Force
+Copy-Item (Join-Path $repoRoot "hub\push_bridge.py") "$stage\hub\" -Force
 Copy-Item (Join-Path $repoRoot "webui\server.py") "$stage\webui\server.py" -Force
 Copy-Item (Join-Path $repoRoot "webui\voice_daemon.py") "$stage\webui\voice_daemon.py" -Force
 Copy-Item (Join-Path $repoRoot "webui\index.html") "$stage\webui\index.html" -Force

@@ -42,7 +42,7 @@ Game engines and AI orchestration are decoupled via two open loopback protocols 
 | Game | Adapter | Status | Notes |
 | --- | --- | --- | --- |
 | **Stardew Valley** | [`adapters/stardew-valley`](adapters/stardew-valley) | Released (`v0.9.0`) | C# / SMAPI 4.5.2+ (game 1.6.15), 1–3 AI farmhands, F8 panel, cross-day memory; [install & gameplay guide (ZH)](docs/stardew-coop-guide.md) |
-| **Don't Starve Together** | — | In Development | Lua mod survival co-op companion adapter on the shared protocol with offline fallback |
+| **Don't Starve Together** | [`adapters/dont-starve-together`](adapters/dont-starve-together) | Released (`v0.5.0`) | Server-side Lua mod (no dual client), 1–4 AI companions, Master/Caves shard transfer, F8 panel & optional local Hub/WebUI; [install & gameplay guide (ZH)](docs/dst-coop-guide.md) |
 | **More Co-op Games** | — | Extensible | Implement `CoopBridge/v1` for Minecraft, Terraria, etc.; see [architecture & checklist](docs/architecture.md) |
 
 ## Quick Start
@@ -68,6 +68,14 @@ With [Python 3](https://www.python.org/downloads/) installed (no `pip install` n
 - Run `start-voice.bat` (`bash start-voice.sh`): background voice daemon with **`F9`** push-to-talk or hands-free mode.
 
 See [docs/stardew-coop-guide.md](docs/stardew-coop-guide.md) for full gameplay controls, `/ai` commands, FAQ, and uninstall (`uninstall.bat` / `uninstall.sh`).
+
+### Don't Starve Together Adapter (`v0.5.0`)
+
+1. Download and extract `GameSidekick-DST-v0.5.0.zip` from [Releases](https://github.com/dy0000/game-sidekick/releases), then run `install.bat` (or `bash install.sh` on macOS/Linux) to install `mods/game-sidekick-dst`. API key is optional.
+2. Launch Don't Starve Together and enable **`Game Sidekick · 饥荒 AI 好伙伴`** under **Server Mods**; companions spawn automatically in-world with no dual client needed.
+3. Press **`F8`** for the in-game management panel or **`Y`** to chat / issue `/ai` orders; run `start-webui.bat`, `start-companion.bat`, or `start-voice.bat` for optional LLM chat and voice.
+
+See [docs/dst-coop-guide.md](docs/dst-coop-guide.md) for full commands, Master/Caves shard relay, and uninstall.
 
 ## Connect Your AI
 
@@ -123,7 +131,7 @@ flowchart TB
 
     subgraph Adapters["Game Adapters (Native Execution · Guardrails · Offline Rules)"]
         SDV["Stardew Valley<br/>Together + AgentBridge (C# / SMAPI)"]
-        DST["Don't Starve Together<br/>Lua Mod (WIP)"]
+        DST["Don't Starve Together<br/>Lua Mod + Local Hub"]
         More["Minecraft / Terraria / ..."]
     end
 
@@ -133,8 +141,8 @@ flowchart TB
     MemSvc <--> MP
     CB <--> SDV
     MP <--> SDV
-    CB -.-> DST
-    MP -.-> DST
+    CB <--> DST
+    MP <--> DST
     CB -.-> More
 ```
 
@@ -143,6 +151,8 @@ flowchart TB
 ```text
 game-sidekick/
 ├─ adapters/stardew-valley/    # Stardew Valley adapter (mods, installers, tests, live scripts)
+├─ adapters/dont-starve-together/ # Don't Starve Together adapter (Lua server mod & installers)
+├─ hub/                        # Shared local AI Hub (memory, LLM brain, CoopBridge push bridge)
 ├─ protocol/                   # CoopBridge/v1 and memory-provider/v1 JSON schemas
 ├─ sdk/                        # Zero-dependency Python SDK & MCP stdio server
 ├─ webui/                      # Local web console & voice daemon
@@ -157,10 +167,12 @@ game-sidekick/
 - [Developer Guide: HTTP API, Build & Packaging (ZH)](docs/developers.md)
 - [Pluggable Memory Protocol (ZH)](docs/pluggable-memory.md)
 - [Stardew Valley Adapter Guide (ZH)](docs/stardew-coop-guide.md)
+- [Don't Starve Together Adapter Guide (ZH)](docs/dst-coop-guide.md)
 
 Run tests:
 
 ```bash
+python -m unittest discover -s hub -v
 python -m unittest discover -s webui -v
 python -m unittest discover -s sdk -v
 python -m unittest discover -s examples/memory-provider-python -v

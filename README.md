@@ -42,7 +42,7 @@
 | 游戏 | 适配器 | 状态 | 说明 |
 | --- | --- | --- | --- |
 | **星露谷物语 (Stardew Valley)** | [`adapters/stardew-valley`](adapters/stardew-valley) | 已发布 (`v0.9.0`) | C# / SMAPI 4.5.2+（游戏 1.6.15），支持 1–3 名 AI 农工、F8 面板、跨日记忆；[使用与安装指南](docs/stardew-coop-guide.md) |
-| **饥荒联机版 (Don't Starve Together)** | — | 开发中 | Lua Mod 联机生存伙伴适配器，接入统一协议与离线兜底 |
+| **饥荒联机版 (Don't Starve Together)** | [`adapters/dont-starve-together`](adapters/dont-starve-together) | 已发布 (`v0.5.0`) | 无需双开客户端的 Lua 服务器 Mod，支持 1–4 名 AI 伙伴、地表/洞穴跨分片、F8 面板与可选本地 Hub/WebUI；[使用与安装指南](docs/dst-coop-guide.md) |
 | **更多联机游戏** | — | 开放扩展 | Minecraft / Terraria 等实现 `CoopBridge/v1` 即可接入，见 [架构与接入清单](docs/architecture.md) |
 
 ## 快速开始
@@ -68,6 +68,14 @@
 - 双击 `start-voice.bat`（`bash start-voice.sh`）：后台常驻语音连麦，游戏内按住 **`F9`** 说话或开启免提模式。
 
 完整玩法、`/ai` 聊天指令、常见问题与一键卸载（`uninstall.bat` / `uninstall.sh`）见 [docs/stardew-coop-guide.md](docs/stardew-coop-guide.md)。
+
+### 饥荒联机版适配器（`v0.5.0`）
+
+1. 前往 [Releases](https://github.com/dy0000/game-sidekick/releases) 下载 `GameSidekick-DST-v0.5.0.zip` 并解压，双击 `install.bat`（macOS / Linux 运行 `bash install.sh`），自动安装到 `mods/game-sidekick-dst`（API Key 可留空离线游玩）。
+2. 启动《饥荒联机版》，在世界的 **「服务器模组」** 中启用 **`Game Sidekick · 饥荒 AI 好伙伴`**；进房后伙伴会自动出现，无需双开客户端。
+3. 按 **`F8`** 管理伙伴与权限、按 **`Y`** 直接喊伙伴名字或用 `/ai` 下令；接入大模型与语音可运行 `start-webui.bat` / `start-companion.bat` / `start-voice.bat`。
+
+完整指令、跨洞穴分片说明与一键卸载见 [docs/dst-coop-guide.md](docs/dst-coop-guide.md)。
 
 ## 接入你的 AI
 
@@ -123,7 +131,7 @@ flowchart TB
 
     subgraph Adapters["游戏适配器（原生执行 · 安全护栏 · 离线规则）"]
         SDV["Stardew Valley<br/>Together + AgentBridge (C# / SMAPI)"]
-        DST["Don't Starve Together<br/>Lua Mod (开发中)"]
+        DST["Don't Starve Together<br/>Lua Mod + Local Hub"]
         More["Minecraft / Terraria / ..."]
     end
 
@@ -133,8 +141,8 @@ flowchart TB
     MemSvc <--> MP
     CB <--> SDV
     MP <--> SDV
-    CB -.-> DST
-    MP -.-> DST
+    CB <--> DST
+    MP <--> DST
     CB -.-> More
 ```
 
@@ -143,6 +151,8 @@ flowchart TB
 ```text
 game-sidekick/
 ├─ adapters/stardew-valley/    # 星露谷物语适配器（Mod 源码、安装/卸载器、领域测试、联测脚本）
+├─ adapters/dont-starve-together/ # 饥荒联机版适配器（Lua 服务器 Mod、跨平台安装/卸载器）
+├─ hub/                        # 多游戏共享本地 AI Hub（记忆、对话与计划、CoopBridge 桥接）
 ├─ protocol/                   # CoopBridge/v1 与 memory-provider/v1 JSON Schema
 ├─ sdk/                        # 零依赖 Python SDK 与 MCP stdio Server
 ├─ webui/                      # 本机 Web 控制台与语音连麦守护进程
@@ -157,10 +167,12 @@ game-sidekick/
 - [开发者文档（HTTP 接口、源码编译与打包）](docs/developers.md)
 - [可插拔记忆协议说明](docs/pluggable-memory.md)
 - [星露谷适配器使用说明](docs/stardew-coop-guide.md)
+- [饥荒联机版适配器使用说明](docs/dst-coop-guide.md)
 
 运行测试：
 
 ```bash
+python -m unittest discover -s hub -v
 python -m unittest discover -s webui -v
 python -m unittest discover -s sdk -v
 python -m unittest discover -s examples/memory-provider-python -v

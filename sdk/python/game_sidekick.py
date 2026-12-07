@@ -29,7 +29,8 @@ class SidekickClient:
             raise ValueError(f"Refusing non-loopback CoopBridge endpoint: {url}")
         if not token:
             raise ValueError("Bearer token is required")
-        self.base_url = f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+        base_path = parsed.path.rstrip("/")
+        self.base_url = f"{parsed.scheme}://{parsed.netloc}{base_path}".rstrip("/")
         self.token = token
         self.timeout = timeout
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -56,13 +57,13 @@ class SidekickClient:
             raise FileNotFoundError(f"No Game Sidekick connection file found at {path}. Run install.bat, launch the project game, or set SIDEKICK_CONNECTION.")
         return cls.from_file(path, timeout=timeout)
 
-    def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _request(self, method: str, path: str, body: dict[str, Any] | None = None, *, timeout: float | None = None) -> dict[str, Any]:
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
         req = urllib.request.Request(self.base_url + path, data=raw, method=method)
         req.add_header("Authorization", f"Bearer {self.token}")
         if raw is not None:
             req.add_header("Content-Type", "application/json; charset=utf-8")
-        with self._opener.open(req, timeout=self.timeout) as resp:
+        with self._opener.open(req, timeout=self.timeout if timeout is None else timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
     def capabilities(self) -> dict[str, Any]:

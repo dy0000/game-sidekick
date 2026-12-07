@@ -18,6 +18,9 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Run Shared Hub & DST adapter tests
+        run: python -m unittest discover -s hub -v
+
       - name: Run WebUI security & HTTP tests
         run: python -m unittest discover -s webui -v
 
@@ -30,9 +33,11 @@ jobs:
       - name: Validate shell scripts syntax & LF line endings
         run: |
           bash -n adapters/stardew-valley/installer/install.sh
+          bash -n adapters/dont-starve-together/installer/install.sh
+          bash -n adapters/dont-starve-together/installer/uninstall.sh
           bash -n webui/start-webui.sh
           bash -n webui/start-voice.sh
-          ! grep -U $'\r' adapters/stardew-valley/installer/install.sh webui/start-webui.sh webui/start-voice.sh
+          ! grep -U $'\r' adapters/stardew-valley/installer/install.sh adapters/dont-starve-together/installer/install.sh adapters/dont-starve-together/installer/uninstall.sh webui/start-webui.sh webui/start-voice.sh
 
       - name: Repository hygiene check (no secrets or compiled binaries)
         run: |

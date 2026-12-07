@@ -77,7 +77,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "sidekick_control",
-        "description": "Send a whitelisted idempotent control command to an AI sidekick: pause, resume, set_goal, set_perms, or set_budget.",
+        "description": "Send a whitelisted idempotent control command to an AI sidekick: pause, resume, set_goal, advise, set_perms, or set_budget.",
         "inputSchema": {
             "type": "object",
             "required": ["op"],
