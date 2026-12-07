@@ -19,7 +19,9 @@ from webui import server as webui_server
 class WebUITest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        self.together_dir = Path(self.tmp.name) / "Together"
+        # Windows runners hand out 8.3 short temp paths; the code under test resolves them.
+        self.root = Path(self.tmp.name).resolve()
+        self.together_dir = self.root / "Together"
         self.together_dir.mkdir(parents=True, exist_ok=True)
         self.srv, self.state = webui_server.create_server(port=0, together_dir=self.together_dir)
         self.port = self.srv.server_address[1]
@@ -28,7 +30,7 @@ class WebUITest(unittest.TestCase):
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def test_project_connection_keeps_config_and_mcp_on_same_instance(self):
-        conn = Path(self.tmp.name) / ".local.json"
+        conn = self.root / ".local.json"
         conn.write_text(json.dumps({"url": "http://127.0.0.1:18765", "token": "t" * 32,
                                     "together_dir": str(self.together_dir)}), encoding="utf-8")
         with patch.dict("os.environ", {"SIDEKICK_CONNECTION": str(conn), "SIDEKICK_TOGETHER_DIR": ""}):
@@ -86,11 +88,11 @@ class WebUITest(unittest.TestCase):
 
     def test_minecraft_default_connection_file_is_not_mindserver_file(self) -> None:
         from webui import games
-        with patch.object(Path, "home", return_value=Path(self.tmp.name)):
-            self.assertEqual(games._mc_connection(), Path(self.tmp.name) / ".game-sidekick" / "minecraft-sidekick.json")
+        with patch.object(Path, "home", return_value=self.root):
+            self.assertEqual(games._mc_connection(), self.root / ".game-sidekick" / "minecraft-sidekick.json")
 
     def test_minecraft_memory_and_settings_use_the_profile_directory(self) -> None:
-        root = Path(self.tmp.name)
+        root = self.root
         conn = root / "minecraft-sidekick.json"
         conn.write_text(json.dumps({"config_dir": str(root)}), encoding="utf-8")
         game = "minecraft"
@@ -176,7 +178,7 @@ class WebUITest(unittest.TestCase):
         bridge_thread = threading.Thread(target=bridge.serve_forever, daemon=True)
         bridge_thread.start()
         self.addCleanup(bridge.shutdown)
-        conn = Path(self.tmp.name) / "minecraft-sidekick.json"
+        conn = self.root / "minecraft-sidekick.json"
         conn.write_text(json.dumps({
             "url": f"http://127.0.0.1:{bridge.server_address[1]}", "token": token, "game_id": "minecraft",
         }), encoding="utf-8")
@@ -327,10 +329,10 @@ class WebUITest(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self.req("POST", "/api/settings", {
                 "api_key": "sk-evil",
-                "config": {"ApiKeyFile": str(Path(self.tmp.name) / "outside.env")},
+                "config": {"ApiKeyFile": str(self.root / "outside.env")},
             })
         self.assertEqual(ctx.exception.code, 400)
-        self.assertFalse((Path(self.tmp.name) / "outside.env").exists())
+        self.assertFalse((self.root / "outside.env").exists())
 
         # file:// and non-loopback plain http:// must be rejected
         _, r1 = self.req("POST", "/api/test-model", {"base_url": "file:///etc/passwd", "model": "x", "api_key": "k"})
@@ -346,7 +348,7 @@ class WebUITest(unittest.TestCase):
         self.assertEqual(r3["error"], "invalid_http_url")
 
     def test_reload_dir_and_game_root_normalization(self) -> None:
-        game_root = Path(self.tmp.name) / "MockStardew"
+        game_root = self.root / "MockStardew"
         (game_root / "Mods" / "Together").mkdir(parents=True, exist_ok=True)
         (game_root / "Stardew Valley.dll").write_bytes(b"mock")
         (game_root / "Mods" / "Together" / "config.json").write_text(json.dumps({"CoopPersona": "冒险搭子"}), encoding="utf-8")
@@ -615,7 +617,7 @@ class WebUITest(unittest.TestCase):
         bport = br.server_address[1]
         bt = threading.Thread(target=br.serve_forever, daemon=True)
         bt.start()
-        conn_file = Path(self.tmp.name) / "bridge.json"
+        conn_file = self.root / "bridge.json"
         conn_file.write_text(json.dumps({"url": f"http://127.0.0.1:{bport}/", "token": "t" * 32}), encoding="utf-8")
         self.state.connection_files["stardew-valley"] = conn_file
         try:
@@ -778,7 +780,7 @@ class WebUITest(unittest.TestCase):
                 return True
 
         sp = SlowPlayer()
-        dummy_wav = Path(self.tmp.name) / "dummy.wav"
+        dummy_wav = self.root / "dummy.wav"
         dummy_wav.write_bytes(b"RIFF")
         t1 = threading.Thread(target=sp.play_audio_file, args=(dummy_wav,))
         t2 = threading.Thread(target=sp.play_audio_file, args=(dummy_wav,))
