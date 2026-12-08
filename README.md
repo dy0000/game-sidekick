@@ -41,7 +41,7 @@
 
 | 游戏 | 适配器 | 状态 | 说明 |
 | --- | --- | --- | --- |
-| **星露谷物语 (Stardew Valley)** | [`adapters/stardew-valley`](adapters/stardew-valley) | 已发布 (`v0.9.0`) | C# / SMAPI 4.5.2+（游戏 1.6.15），支持 1–3 名 AI 农工、F8 面板、跨日记忆；[使用与安装指南](docs/stardew-coop-guide.md) |
+| **星露谷物语 (Stardew Valley)** | [`adapters/stardew-valley`](adapters/stardew-valley) | 已发布 (`v0.9.1`) | C# / SMAPI 4.5.2+（游戏 1.6.15），支持 1–3 名 AI 农工、F8 面板、跨日记忆；[使用与安装指南](docs/stardew-coop-guide.md) |
 | **饥荒联机版 (Don't Starve Together)** | [`adapters/dont-starve-together`](adapters/dont-starve-together) | 已发布 (`v0.5.2`) | 无需双开客户端的 Lua 服务器 Mod，支持 1–4 名 AI 伙伴自主分工与限频搭话、地表/洞穴跨分片、F8 面板与可选本地 Hub/WebUI；[使用与安装指南](docs/dst-coop-guide.md) |
 | **我的世界 (Minecraft Java)** | [`adapters/minecraft`](adapters/minecraft) | 已发布 (`v0.2.1`) | 无需游戏 Mod 的 Node.js / Mineflayer 联机伙伴，支持局域网与专服、1–3 名 AI 自主开荒协作与限频搭话、协同软锁与原生 `CoopBridge/v1`；[使用与安装指南](docs/minecraft-coop-guide.md) |
 | **更多联机游戏** | — | 开放扩展 | Terraria 等联机游戏实现 `CoopBridge/v1` 即可接入，见 [架构与接入清单](docs/architecture.md) |

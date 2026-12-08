@@ -41,7 +41,7 @@ Game engines and AI orchestration are decoupled via two open loopback protocols 
 
 | Game | Adapter | Status | Notes |
 | --- | --- | --- | --- |
-| **Stardew Valley** | [`adapters/stardew-valley`](adapters/stardew-valley) | Released (`v0.9.0`) | C# / SMAPI 4.5.2+ (game 1.6.15), 1–3 AI farmhands, F8 panel, cross-day memory; [install & gameplay guide (ZH)](docs/stardew-coop-guide.md) |
+| **Stardew Valley** | [`adapters/stardew-valley`](adapters/stardew-valley) | Released (`v0.9.1`) | C# / SMAPI 4.5.2+ (game 1.6.15), 1–3 AI farmhands, F8 panel, cross-day memory; [install & gameplay guide (ZH)](docs/stardew-coop-guide.md) |
 | **Don't Starve Together** | [`adapters/dont-starve-together`](adapters/dont-starve-together) | Released (`v0.5.2`) | Server-side Lua mod (no dual client), 1–4 AI companions with rate-limited peer banter, Master/Caves shard transfer, F8 panel & optional local Hub/WebUI; [install & gameplay guide (ZH)](docs/dst-coop-guide.md) |
 | **Minecraft (Java Edition)** | [`adapters/minecraft`](adapters/minecraft) | Released (`v0.2.1`) | Mod-free Node.js / Mineflayer adapter for LAN & dedicated servers, 1–3 bots with autonomous co-play, rate-limited banter, soft-locks & native `CoopBridge/v1`; [guide (ZH)](docs/minecraft-coop-guide.md) |
 | **More Co-op Games** | — | Extensible | Implement `CoopBridge/v1` for Terraria, etc.; see [architecture & checklist](docs/architecture.md) |

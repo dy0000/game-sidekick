@@ -1,4 +1,4 @@
-# 星露谷物语 AI 好伙伴（v0.9.0）使用说明
+# 星露谷物语 AI 好伙伴（v0.9.1）使用说明
 
 适配版本：**Stardew Valley 1.6.15 + SMAPI 4.5.2+**（MIT 开源免费；Windows 已完成全流程验证，同时提供 macOS / Linux 脚本）。
 

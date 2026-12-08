@@ -1,7 +1,7 @@
 {
   "Name": "同行 · Together",
   "Author": "Stardew Agent Project",
-  "Version": "0.9.0",
+  "Version": "0.9.1",
   "Description": "State-driven Stardew Valley agent with single-player automation and an opt-in co-op farmhand with in-game chat. Press F8.",
   "UniqueID": "StardewAgent.Together",
   "EntryDll": "Together.dll",
