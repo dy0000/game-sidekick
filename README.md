@@ -42,8 +42,8 @@
 | 游戏 | 适配器 | 状态 | 说明 |
 | --- | --- | --- | --- |
 | **星露谷物语 (Stardew Valley)** | [`adapters/stardew-valley`](adapters/stardew-valley) | 已发布 (`v0.9.0`) | C# / SMAPI 4.5.2+（游戏 1.6.15），支持 1–3 名 AI 农工、F8 面板、跨日记忆；[使用与安装指南](docs/stardew-coop-guide.md) |
-| **饥荒联机版 (Don't Starve Together)** | [`adapters/dont-starve-together`](adapters/dont-starve-together) | 已发布 (`v0.5.1`) | 无需双开客户端的 Lua 服务器 Mod，支持 1–4 名 AI 伙伴自主分工与限频搭话、地表/洞穴跨分片、F8 面板与可选本地 Hub/WebUI；[使用与安装指南](docs/dst-coop-guide.md) |
-| **我的世界 (Minecraft Java)** | [`adapters/minecraft`](adapters/minecraft) | 已发布 (`v0.2.0`) | 无需游戏 Mod 的 Node.js / Mineflayer 联机伙伴，支持局域网与专服、1–3 名 AI 自主开荒协作与限频搭话、协同软锁与原生 `CoopBridge/v1`；[使用与安装指南](docs/minecraft-coop-guide.md) |
+| **饥荒联机版 (Don't Starve Together)** | [`adapters/dont-starve-together`](adapters/dont-starve-together) | 已发布 (`v0.5.2`) | 无需双开客户端的 Lua 服务器 Mod，支持 1–4 名 AI 伙伴自主分工与限频搭话、地表/洞穴跨分片、F8 面板与可选本地 Hub/WebUI；[使用与安装指南](docs/dst-coop-guide.md) |
+| **我的世界 (Minecraft Java)** | [`adapters/minecraft`](adapters/minecraft) | 已发布 (`v0.2.1`) | 无需游戏 Mod 的 Node.js / Mineflayer 联机伙伴，支持局域网与专服、1–3 名 AI 自主开荒协作与限频搭话、协同软锁与原生 `CoopBridge/v1`；[使用与安装指南](docs/minecraft-coop-guide.md) |
 | **更多联机游戏** | — | 开放扩展 | Terraria 等联机游戏实现 `CoopBridge/v1` 即可接入，见 [架构与接入清单](docs/architecture.md) |
 
 ## 快速开始
@@ -70,17 +70,17 @@
 
 完整玩法、`/ai` 聊天指令、常见问题与一键卸载（`uninstall.bat` / `uninstall.sh`）见 [docs/stardew-coop-guide.md](docs/stardew-coop-guide.md)。
 
-### 饥荒联机版适配器（`v0.5.1`）
+### 饥荒联机版适配器（`v0.5.2`）
 
-1. 前往 [Releases](https://github.com/dy0000/game-sidekick/releases) 下载 `GameSidekick-DST-v0.5.1.zip` 并解压，双击 `install.bat`（macOS / Linux 运行 `bash install.sh`），自动安装到 `mods/game-sidekick-dst`（API Key 可留空离线游玩）。
+1. 前往 [Releases](https://github.com/dy0000/game-sidekick/releases) 下载 `GameSidekick-DST-v0.5.2.zip` 并解压，双击 `install.bat`（macOS / Linux 运行 `bash install.sh`），自动安装到 `mods/game-sidekick-dst`（API Key 可留空离线游玩）。
 2. 启动《饥荒联机版》，在世界的 **「服务器模组」** 中启用 **`Game Sidekick · 饥荒 AI 好伙伴`**；进房后伙伴会自动出现，无需双开客户端。
 3. 按 **`F8`** 管理伙伴与权限、按 **`Y`** 直接喊伙伴名字或用 `/ai` 下令；接入大模型与语音可运行 `start-webui.bat` / `start-companion.bat` / `start-voice.bat`。
 
 完整指令、跨洞穴分片说明与一键卸载见 [docs/dst-coop-guide.md](docs/dst-coop-guide.md)。
 
-### 我的世界 Java 版适配器（`v0.2.0`）
+### 我的世界 Java 版适配器（`v0.2.1`）
 
-1. 确认已安装 [Node.js 20.12+](https://nodejs.org/)，下载解压 `GameSidekick-Minecraft-v0.2.0.zip`（或进入 `adapters/minecraft`）后运行 `install.bat`（macOS / Linux 运行 `bash install.sh`），自动安装纯 JS 依赖（API Key 可留空离线游玩）。
+1. 确认已安装 [Node.js 20.12+](https://nodejs.org/)，下载解压 `GameSidekick-Minecraft-v0.2.1.zip`（或进入 `adapters/minecraft`）后运行 `install.bat`（macOS / Linux 运行 `bash install.sh`），自动安装纯 JS 依赖（API Key 可留空离线游玩）。
 2. 在《我的世界》Java 版打开「对局域网开放」或本地离线验证专服，运行 `start-minecraft-sidekick.bat --host 127.0.0.1 --port <端口> --owner <你的ID>`，AI 伙伴即直接加入房间，无需装任何 MC 模组。
 3. 在游戏聊天栏输入 `小麦 跟我走` 或 `!ai chop 8` 指挥，也可运行 `start-webui.bat` / `start-voice.bat` 通过 WebUI、语音或 MCP 控制。
 

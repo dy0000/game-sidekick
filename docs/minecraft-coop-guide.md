@@ -1,8 +1,8 @@
-# 我的世界 Java 版联机伙伴 · v0.2.0
+# 我的世界 Java 版联机伙伴 · v0.2.1
 
 Game Sidekick 通过 Mineflayer 让 1–3 名伙伴以普通玩家身份进入 Java 版世界，无需安装客户端或服务端 Mod。
 
-1. 安装 Node.js 20.12 或更新版本。解压 `GameSidekick-Minecraft-v0.2.0.zip` 后，运行 Windows 的 `install.bat` 或 macOS / Linux 的 `bash install.sh`。从源码安装时，脚本在 `adapters/minecraft/installer/`。API Key 直接按回车即可跳过；自动化安装可用 `-NonInteractive`（PowerShell）或 `--non-interactive`（Bash）。
+1. 安装 Node.js 20.12 或更新版本。解压 `GameSidekick-Minecraft-v0.2.1.zip` 后，运行 Windows 的 `install.bat` 或 macOS / Linux 的 `bash install.sh`。从源码安装时，脚本在 `adapters/minecraft/installer/`。API Key 直接按回车即可跳过；自动化安装可用 `-NonInteractive`（PowerShell）或 `--non-interactive`（Bash）。
 2. 在 Java 版暂停菜单选择「对局域网开放」，记下聊天栏里的端口；使用独立服务端时，填它的地址和端口（通常是 25565）。默认 `--auth offline` 适用于允许离线登录的受信任世界。服务器要求正版认证时，改用 `--auth microsoft`，为每名伙伴使用独立且获准加入的 Java 账号。游戏版本默认自动识别，必要时可用 `--version` 指定受支持的版本。
 3. 在解压目录运行下面的命令，把端口和玩家名换成你的值。伙伴需要不同于房主的用户名；`--owner` 用于限定谁可以在游戏内发指令，也是跟随目标。
 

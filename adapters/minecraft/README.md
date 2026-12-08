@@ -1,4 +1,4 @@
-# Minecraft (Java Edition) adapter · v0.2.0
+# Minecraft (Java Edition) adapter · v0.2.1
 
 Game Sidekick joins a LAN world or a dedicated Java server as one to three Mineflayer players. No client or server mods are required. Use a server you control, with distinct bot names and room for the extra players. Bedrock Edition is not supported.
 

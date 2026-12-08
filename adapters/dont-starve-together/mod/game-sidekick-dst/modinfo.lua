@@ -3,7 +3,7 @@ description = [[召唤 AI 好伙伴，一起在永恒领域求生。伙伴会自
 按 F8 管理伙伴、查看背包和快捷派活；在公开聊天（Y）里叫伙伴的名字，或输入 /ai 查背包、/ai 给我 5 个木头、/ai 把物资给我。
 伙伴可随队往返地表和洞穴。搭配 Game Sidekick 本地控制台，两地均可使用模型对话、跨日记忆和免提语音。]]
 author = "Game Sidekick"
-version = "0.5.1"
+version = "0.5.2"
 forumthread = ""
 api_version = 10
 icon_atlas = "modicon.xml"
