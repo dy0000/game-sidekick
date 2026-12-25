@@ -261,6 +261,13 @@ TEXT = {
     'remember_failed': '这次没能保存到记忆里。',
     'forget': '好哒，已经忘掉关于「{text}」的 {count} 条记忆啦。',
     'forget_missing': '我翻了翻记事本，里面没有「{text}」相关记忆哦。',
+    'forget_hybrid': '已忘掉相关记忆，本地删除 {local} 条，远程删除 {remote} 条。',
+    'forget_shared_scope': '其他世界只清理了可确认归属的本机共享副本，旧副本可能仍在。',
+    'forget_length': '请给我至少 2 个、最多 120 个字符的关键词，这次没有删除记忆。',
+    'forget_disabled': '当前记忆功能已关闭，这次没有删除记忆。',
+    'forget_remote_failed': '本地已删除 {count} 条，远程记忆服务未能确认删除，请稍后重试。',
+    'forget_local_failed': '本地记忆未能完整清理，可能还有副本，请检查记忆文件后重试。',
+    'forget_failed': '本地和远程记忆都未能确认完整删除，请稍后重试。',
 }
 
 def connection_path() -> Path:

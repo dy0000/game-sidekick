@@ -95,12 +95,16 @@ local SidekickPanel = Class(Widget, function(self, hud, send)
     Rect(panel, 626, 1, 0, 160, BROWN)
     Label(panel, 26, -128, 192, 370, GOLD, "Game Sidekick · AI 伙伴管理")
     self.summon = Button(panel, 142, 36, 179, 192, "+ 召唤伙伴", function() send("summon") end)
+    self.next_page = Button(panel, 142, 36, 179, 192, "下一页", function()
+        local first = self.offset + #self.tabs + 1
+        self:Select((self.partners[first] or self.partners[1]).id)
+    end)
     Button(panel, 61, 36, 282, 192, "关闭", function() panel:Hide() end)
 
     self.tabs = {}
     for i = 1, 4 do
         self.tabs[i] = Button(panel, 148, 32, -237 + (i - 1) * 158, 133, "", function()
-            self:Select(self.partners[i].id)
+            self:Select(self.partners[self.offset + i].id)
         end)
     end
 
@@ -160,11 +164,27 @@ function SidekickPanel:ReadSummary(net)
     end
     local count = #self.partners
     self.count:SetString("AI 伙伴在线 " .. count)
-    local height = 34 + 21 * count
+    local height = 34 + 21 * math.min(count, #self.rows)
     self.strip:SetSize(290, height)
     self.strip:SetPosition(0, 17 - height / 2)
+    self:Select(self.selected and self.selected.id)
+end
+
+function SidekickPanel:Select(id)
+    local index = 1
+    for i, p in ipairs(self.partners) do
+        if p.id == id then index = i; break end
+    end
+    local selected = self.partners[index]
+    self.selected = selected
+    local page = math.floor((index - 1) / #self.tabs)
+    self.offset = page * #self.tabs
+    local pages = math.ceil(#self.partners / #self.tabs)
+    SetShown(self.next_page, pages > 1)
+    SetShown(self.summon, pages <= 1)
+    if pages > 1 then self.next_page:SetText(string.format("下一页 %d/%d", page + 1, pages)) end
     for i, row in ipairs(self.rows) do
-        local p = self.partners[i]
+        local p = self.partners[self.offset + i]
         if p then
             row:SetTruncatedString(string.format("%s · %d/%d 血 · %d/%d 饱 · %s",
                 p.name, p.hp, p.max_hp, p.hunger, p.max_hunger, p.job), 266, nil, true)
@@ -173,20 +193,11 @@ function SidekickPanel:ReadSummary(net)
             row:Hide()
         end
     end
-    self:Select(self.selected and self.selected.id)
-end
-
-function SidekickPanel:Select(id)
-    local selected = self.partners[1]
-    for _, p in ipairs(self.partners) do
-        if p.id == id then selected = p; break end
-    end
-    self.selected = selected
     local owner = self.hud.owner or ThePlayer
     local can_direct = selected and (not selected.owner or (owner and selected.owner == owner.userid))
     if #self.partners < 4 then self.summon:Enable() else self.summon:Disable() end
     for i, tab in ipairs(self.tabs) do
-        local p = self.partners[i]
+        local p = self.partners[self.offset + i]
         if p and #self.partners > 1 then
             tab:SetText(p.name)
             tab:SetImageNormalColour(p == selected and GREEN or BROWN)

@@ -242,6 +242,13 @@ HANDLERS.summon = { world = true, run = function(self, order)
         if shard then
             return self:ForwardOrder(shard, order) -- The executing shard supplies the acknowledgement.
         end
+        if order.caller_userid then
+            host = nil
+            for _, player in ipairs(GLOBAL.AllPlayers) do
+                if player.userid == order.caller_userid and player:IsValid() then host = player; break end
+            end
+            if not host then return false, "请求召唤的玩家已离开。", "host", "房主" end
+        end
         local ok, msg = self:SummonPartner(host, order.name)
         return ok, msg, "host", "房主"
 end }

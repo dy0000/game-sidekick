@@ -4,6 +4,8 @@ local Transfers = Class(function(self, inst)
     self.inst = inst
     self.latest, self.outgoing, self.waiting = {}, {}, {}
     self.durable = {}
+    self.remote_rosters = {}
+    self.auto_summoned_once = false
 end)
 
 function Transfers:Send(payload, to)
@@ -26,7 +28,8 @@ function Transfers:OnSave()
     -- The engine increments this snapshot number after writing the world.
     self:CheckSaved()
     self.saving = {snapshot=TheNet:GetCurrentSnapshot(), revisions=shallowcopy(self.latest)}
-    return {latest=self.latest, outgoing=self.outgoing, waiting=self.waiting}
+    return {latest=self.latest, outgoing=self.outgoing, waiting=self.waiting,
+            remote_rosters=self.remote_rosters, auto_summoned_once=self.auto_summoned_once}
 end
 
 function Transfers:CheckSaved()
@@ -38,6 +41,8 @@ end
 function Transfers:OnLoad(data)
     if not data then return end
     self.latest, self.outgoing, self.waiting = data.latest or {}, data.outgoing or {}, data.waiting or {}
+    self.remote_rosters = data.remote_rosters or {}
+    self.auto_summoned_once = data.auto_summoned_once == true
     self.durable = shallowcopy(self.latest)
 end
 

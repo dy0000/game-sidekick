@@ -178,10 +178,15 @@ class SidekickMemoryStore:
         like = "%" + kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         with self._lock, self._conn:
             self._set_companion(ns, companion)
+            # DST uses internal entities such as host_pref. Require a text
+            # match whenever DST is the requester or the target.
+            dst = "dont-starve-together"
+            from_dst = world_key(ns)[0] == dst
             cur = self._conn.executemany(
                 "DELETE FROM sidekick_memories WHERE ns=? AND "
-                "(text LIKE ? ESCAPE '\\' OR COALESCE(entity,'') LIKE ? ESCAPE '\\')",
-                [(key, like, like) for key in (ns, *self._shared_namespaces(ns, companion))],
+                "(text LIKE ? ESCAPE '\\' OR (? AND COALESCE(entity,'') LIKE ? ESCAPE '\\'))",
+                [(key, like, not from_dst and world_key(key)[0] != dst, like)
+                 for key in (ns, *self._shared_namespaces(ns, companion))],
             )
             return cur.rowcount
 

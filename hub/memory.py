@@ -8,12 +8,15 @@ Buckets:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
+import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any
@@ -24,6 +27,47 @@ from urllib.error import HTTPError
 VALID_KINDS = ("preference", "promise", "work_summary", "find")
 LOG = logging.getLogger(__name__)
 MIRROR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="memory-mirror")
+# A world change can leave a reply worker holding an older instance of a
+# book. Serialize local read/modify/replace and mirror submission across books.
+_BOOK_LOCK = threading.Lock()
+_DST = "dont-starve-together"
+
+
+@dataclass(frozen=True)
+class ForgetResult:
+    local: int = 0
+    remote: int | None = None
+    error: str = ""
+
+    @property
+    def removed(self) -> int:
+        # Preserve the integer API without double counting mirrored notes.
+        return max(self.local, self.remote or 0)
+
+
+def _replace_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False)
+    try:
+        with tmp:
+            json.dump(data, tmp, ensure_ascii=False, indent=2)
+            tmp.write("\n")
+        Path(tmp.name).replace(path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def _read_entries(path: Path) -> list[dict[str, Any]]:
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(raw, list) or any(not isinstance(e, dict) or not isinstance(e.get("Text"), str)
+                                        or not e["Text"] for e in raw):
+        raise ValueError("invalid memory entries")
+    return raw
+
+
+def _dst_book_name(world: str, name: str) -> bool:
+    return (isinstance(world, str) and world != "default" and bool(re.fullmatch(r"[\w-]{1,64}", world))
+            and bool(re.fullmatch(rf"{_DST}-{re.escape(world)}(?:-[0-9a-f]{{24}})?\.json", name)))
 
 
 class _NoRedirect(request.HTTPRedirectHandler):
@@ -56,34 +100,74 @@ class SidekickMemoryStore:
                 raise ValueError("Invalid memory provider URL")
             self.endpoint = endpoint.rstrip("/")
             self._opener = request.build_opener(_NoRedirect(), *([request.ProxyHandler({})] if loopback else []))
-        self._lock = threading.Lock()
+        self._lock = _BOOK_LOCK
         self.durable = provider in ("local_json", "hybrid")
         self._entries: list[dict[str, Any]] = []
-        if self.durable:
+        game, _, rest = namespace.partition(":")
+        world, _, actor = rest.partition(":")
+        self._world = world if game == _DST and actor and _dst_book_name(world, self.path.name) else ""
+        self._index = self.path.parent / ".dst-shared-books"
+        self._scope = (self._book_scope(self._world, self.path.name)
+                       if self._world and self.companion and self.endpoint else "")
+        with self._lock:
             self._load()
+            if self._world and self._index.exists():
+                self._register_locked()
+
+    def _book_scope(self, world: str, name: str) -> str:
+        # Never persist the endpoint, credentials or companion name in the index.
+        return hashlib.sha256(json.dumps([self.endpoint, self.companion, world, name]).encode()).hexdigest()
+
+    def _registered_locked(self) -> dict[str, Any]:
+        if self._index.is_symlink():
+            raise ValueError("invalid shared book index path")
+        try:
+            books = json.loads(self._index.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        if not isinstance(books, dict):
+            raise ValueError("invalid shared book index")
+        return books
+
+    def _register_locked(self, *, writing: bool = False) -> bool:
+        # Only a new shared write enrolls a book. Rebinding without sharing or
+        # with a different persona detaches it, without retagging old entries.
+        try:
+            books = self._registered_locked()
+            name = self.path.name
+            if books.get(name) != [self._world, self._scope]:
+                if writing and self._scope:
+                    books[name] = [self._world, self._scope]
+                elif name in books:
+                    del books[name]
+                else:
+                    return True
+                _replace_json(self._index, books)
+            return True
+        except (OSError, ValueError) as exc:
+            LOG.warning("Cannot update shared book index: %s", exc)
+            return False
 
     def _load(self) -> None:
+        if not self.durable:
+            return
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8-sig"))
-            if not isinstance(raw, list):
-                raise ValueError("expected a list")
-            self._entries = [e for e in raw if isinstance(e, dict) and e.get("Text")]
+            self._entries = _read_entries(self.path)
         except FileNotFoundError:
-            pass
+            self._entries = []
         except (OSError, ValueError) as exc:
             LOG.warning("Cannot load memory file %s: %s", self.path, exc)
             self.durable = False
 
-    def _save_locked(self) -> None:
+    def _save_locked(self) -> bool:
         if not self.durable:
-            return
+            return False
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            tmp.replace(self.path)
-        except OSError as exc:
+            _replace_json(self.path, self._entries)
+            return True
+        except (OSError, ValueError) as exc:
             LOG.warning("Cannot save memory file %s: %s", self.path, exc)
+            return False
 
     def _post(self, operation: str, **fields: Any) -> dict[str, Any]:
         if not self.endpoint or time.monotonic() < self._retry_at:
@@ -119,8 +203,10 @@ class SidekickMemoryStore:
                     raise ValueError("invalid memory provider entries")
             elif type(result.get("ok")) is not bool:
                 raise ValueError("invalid memory provider result")
-            if operation == "forget" and type(result.get("removed")) is not int:
-                raise ValueError("invalid memory provider removal count")
+            if operation == "forget":
+                removed = result.get("removed")
+                if type(removed) is not int or removed < 0 or result["ok"] != (removed > 0):
+                    raise ValueError("invalid memory provider removal count")
             return result
         except (OSError, HTTPException, ValueError) as exc:
             if isinstance(exc, HTTPError):
@@ -156,8 +242,16 @@ class SidekickMemoryStore:
             "Resolved": False,
             "At": int(time.time() * 1000),
         }
-        if self.provider != "http":
-            with self._lock:
+        fields = {}
+        if entry["Tag"]:
+            fields["entity"] = entry["Tag"]
+        if k == "promise":
+            fields["status"] = "open"
+        with self._lock:
+            if self.provider != "http":
+                self._load()
+                if self.durable and self._scope and self._register_locked(writing=True):
+                    entry["SharedScope"] = self._scope
                 self._entries = [
                     e for e in self._entries
                     if not (e.get("Kind") == k and e.get("Text") == clean)
@@ -165,13 +259,9 @@ class SidekickMemoryStore:
                 self._entries.append(entry)
                 self._trim_locked()
                 self._save_locked()
-        fields = {}
-        if entry["Tag"]:
-            fields["entity"] = entry["Tag"]
-        if k == "promise":
-            fields["status"] = "open"
-        result = self._write_remote("note", background=background, day=entry["Day"], kind=k, text=clean, **fields)
-        if self.provider == "http" and not background and not result.get("ok"):
+            pending = (MIRROR.submit(self._post, "note", day=entry["Day"], kind=k, text=clean, **fields)
+                       if self.endpoint else None)
+        if self.provider == "http" and not background and (not pending or not pending.result().get("ok")):
             return None
         return entry
 
@@ -181,6 +271,7 @@ class SidekickMemoryStore:
     def open_promises(self, limit: int = 8) -> list[dict[str, Any]]:
         remote = self._remote_recall("", 2**31 - 1, 50, True)
         with self._lock:
+            self._load()
             res = [dict(e) for e in self._entries if e.get("Kind") == "promise" and not e.get("Resolved")]
         seen = {entry["Text"] for entry in res}
         return (res[-limit:] + [entry for entry in remote if entry["Kind"] == "promise"
@@ -192,6 +283,7 @@ class SidekickMemoryStore:
             return False
         changed = False
         with self._lock:
+            self._load()
             for e in self._entries:
                 if e.get("Kind") == "promise" and not e.get("Resolved"):
                     hay = f"{e.get('Text', '')} {e.get('Tag', '')}".lower()
@@ -203,19 +295,81 @@ class SidekickMemoryStore:
         return bool(self._write_remote("resolve", match=kw, status="done").get("ok")) or changed
 
     def forget(self, keyword: str) -> int:
-        kw = _clean_text(keyword, 80).lower()
-        if not kw:
-            return 0
+        return self.forget_result(keyword).removed
+
+    def _forget_copies_locked(self, kw: str) -> tuple[int, bool]:
+        removed, complete = 0, True
+        try:
+            books = self._registered_locked()
+        except (OSError, ValueError) as exc:
+            LOG.warning("Cannot read shared book index: %s", exc)
+            return 0, False
+        for name, registration in books.items():
+            if not isinstance(registration, list) or len(registration) != 2:
+                complete = False
+                continue
+            world, scope = registration
+            if not _dst_book_name(world, name):
+                complete = False
+                continue
+            if world == self._world or scope != self._book_scope(world, name):
+                continue
+            path = self.path.parent / name
+            try:
+                if path.is_symlink() or path == self.path:
+                    complete = False
+                    continue
+                try:
+                    entries = _read_entries(path)
+                except FileNotFoundError:
+                    continue
+                kept = [e for e in entries if e.get("SharedScope") != scope or kw not in e["Text"].lower()]
+                if len(kept) != len(entries):
+                    _replace_json(path, kept)
+                    removed += len(entries) - len(kept)
+            except (OSError, ValueError) as exc:
+                LOG.warning("Cannot forget in shared book %s: %s", path, exc)
+                complete = False
+        return removed, complete
+
+    def forget_result(self, keyword: str) -> ForgetResult:
+        clean = _clean_text(keyword, 121)
+        if not 2 <= len(clean) <= 120:
+            return ForgetResult(error="forget_length")
+        if self.provider == "none":
+            return ForgetResult(error="forget_disabled")
+        kw = clean.lower()
+        removed = 0
+        complete = True
         with self._lock:
-            before = len(self._entries)
-            self._entries = [
-                e for e in self._entries
-                if kw not in f"{e.get('Text', '')} {e.get('Tag', '')}".lower()
-            ]
-            removed = before - len(self._entries)
-            if removed > 0:
-                self._save_locked()
-        return max(removed, int(self._write_remote("forget", keyword=kw).get("removed") or 0))
+            if self.provider != "http":
+                self._load()
+                complete = self.durable
+                before = len(self._entries)
+                self._entries = [e for e in self._entries if kw not in e["Text"].lower()]
+                if len(self._entries) != before:
+                    if self._save_locked():
+                        removed = before - len(self._entries)
+                    else:
+                        complete = False
+            if self._scope:
+                copies, synced = self._forget_copies_locked(kw)
+                removed += copies
+                complete = complete and synced
+            # Keep the same FIFO as earlier notes, but never wait under the
+            # lock used by game heartbeat writes.
+            pending = MIRROR.submit(self._post, "forget", keyword=clean) if self.endpoint else None
+        remote = None
+        if self.provider in ("hybrid", "http"):
+            try:
+                result = pending.result(timeout=4) if pending else {}
+            except TimeoutError:
+                pending.cancel()
+                result = {}
+            if not result:
+                return ForgetResult(removed, error="forget_remote_failed" if complete else "forget_failed")
+            remote = result["removed"]
+        return ForgetResult(removed, remote, "" if complete else "forget_local_failed")
 
     def _remote_recall(self, query: str, day: int, limit: int, planning: bool) -> list[dict[str, Any]]:
         response = self._post("recall", query=query, day=day, planning=planning, limit=min(50, max(1, limit)))
@@ -233,6 +387,7 @@ class SidekickMemoryStore:
         hybrid = self.provider == "hybrid"
         tokens = [t for t in re.split(r"[\s,，。！？、;；:：]+", q) if len(t) >= (2 if hybrid else 1)]
         with self._lock:
+            self._load()
             snapshot = list(self._entries)
 
         merged = {(e["Kind"], e["Text"]): e for e in snapshot}
@@ -281,4 +436,5 @@ class SidekickMemoryStore:
 
     def all_entries(self) -> list[dict[str, Any]]:
         with self._lock:
+            self._load()
             return [dict(e) for e in self._entries]

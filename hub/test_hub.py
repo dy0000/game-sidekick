@@ -60,7 +60,7 @@ class HubAndDstAdapterTest(unittest.TestCase):
         self.assertFalse(bad_mem.durable)
         self.assertEqual(bad_mem.recall("任何事"), [])
 
-    def test_dst_memory_provider_modes_against_reference_server(self) -> None:
+    def _reference_memory(self):
         spec = importlib.util.spec_from_file_location("memory_provider", REPO_ROOT / "examples/memory-provider-python/server.py")
         provider = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(provider)
@@ -75,6 +75,11 @@ class HubAndDstAdapterTest(unittest.TestCase):
                "CoopMemoryEndpoint": f"http://127.0.0.1:{server.server_address[1]}"}
         bridge = PushAdapterBridge(profile=dst, version=dst.installed_version,
                                    data_dir=self.root / "data", config_loader=lambda: (cfg, {}))
+        self.addCleanup(bridge.close)
+        return store, cfg, bridge, token
+
+    def test_dst_memory_provider_modes_against_reference_server(self) -> None:
+        store, cfg, bridge, token = self._reference_memory()
         heartbeat = {"world_id": "forest", "clock": {"day": 2}}
         bridge.handle_game_sync({**heartbeat, "events": [
             {"id": "summary", "kind": "work_summary", "actor_id": "mai", "text": "Built a fire pit"},
@@ -130,6 +135,126 @@ class HubAndDstAdapterTest(unittest.TestCase):
             disabled = bridge._peer_book_locked("mai")
         self.assertIsNone(disabled.note(2, "preference", "Keep no notes"))
         self.assertEqual(disabled.recall("flint", current_day=2), [])
+
+    def test_forget_validates_text_and_reports_failures(self) -> None:
+        store, cfg, bridge, _ = self._reference_memory()
+        cfg.update(CoopMemoryProvider="hybrid", CoopSharedMemory=True, CoopPersona="小鲸")
+        bridge.handle_game_sync({"world_id": "forest"})
+        book = bridge.memory
+
+        def forget(text):
+            return bridge.brain.respond_chat(user_text=text, mode="forget", partner_name="麦",
+                                             world_snapshot={})["reply"]
+
+        book.note(1, "preference", "保留火堆", tag="host_pref")
+        MIRROR.submit(lambda: None).result(timeout=5)
+        with patch.object(book, "_post") as post:
+            for short in (" _ ", "%", "火", "[火]", "İ"):
+                self.assertIn("至少 2", forget(short))
+            post.assert_not_called()
+        for tag in ("host_pref", "pref", "st_"):
+            self.assertEqual(book.forget(tag), 0)
+        self.assertEqual(len(book.all_entries()), 1)
+        self.assertEqual(len(store.recall(book.namespace, "火堆", 1, companion="小鲸")), 1)
+
+        # No local entry anywhere. Only the provider can confirm this removal.
+        store.note("dont-starve-together:caves:peer", 1, "find", "地下蝙蝠", companion="小鲸")
+        self.assertIn("本地删除 0 条，远程删除 1 条", forget("蝙蝠"))
+        self.assertIn("没有", forget("蝙蝠"))
+        self.assertEqual(book.recall("蝙蝠"), [])
+        book.token_path = self.root / "missing.key"
+        with self.assertLogs("hub.memory", level="WARNING"):
+            self.assertIn("未能确认", forget("蝙蝠"))
+        self.assertIn("本地已删除 1 条", forget("火堆"))
+        self.assertEqual(book.all_entries(), [])
+        self.assertEqual(len(store.recall(book.namespace, "火堆", 1, companion="小鲸")), 1)
+
+    def test_shared_forget_only_removes_enrolled_dst_copies_across_worlds(self) -> None:
+        store, cfg, bridge, token = self._reference_memory()
+        cfg.update(CoopMemoryProvider="hybrid", CoopSharedMemory=True, CoopPersona="小鲸")
+
+        def peer(world, actor="mai"):
+            bridge.handle_game_sync({"world_id": world})
+            with bridge._lock:
+                return bridge._peer_book_locked(actor)
+
+        cfg["CoopSharedMemory"] = False
+        private = peer("private")
+        private.note(1, "find", "oak private")
+        peer("old").note(1, "find", "oak unshared")
+        cfg.update(CoopSharedMemory=True, CoopPersona="鲸鱼")
+        other = peer("other")
+        other.note(1, "find", "oak other persona")
+        peer("old").note(1, "find", "oak old persona")
+        cfg["CoopPersona"] = "小鲸"
+        old = peer("old")
+        old.note(1, "find", "oak shared")
+        old.note(1, "find", "keep this", tag="oak")
+        detached = peer("detached")
+        detached.note(1, "find", "oak detached")
+        MIRROR.submit(lambda: None).result(timeout=5)
+        cfg["CoopSharedMemory"] = False
+        peer("detached").recall("oak")
+        cfg["CoopSharedMemory"] = True
+        same = peer("new", "yu")
+        same.note(1, "find", "oak same world")
+        current = peer("new")
+        mc = SidekickMemoryStore(old.path.parent / "minecraft-data.json", provider="hybrid",
+                                 namespace="minecraft:server:25565:local", endpoint=cfg["CoopMemoryEndpoint"],
+                                 token=token, companion="小鲸")
+        mc.note(1, "find", "oak other game")
+        untouched = {book.path: book.path.read_bytes() for book in (private, other, detached, same, mc)}
+        original = peer("forest")
+        original.note(1, "preference", "oak forest")
+        # The preceding background notes must not arrive after the forget.
+        self.assertGreaterEqual(current.forget("OAK"), 2)
+        self.assertEqual(current.forget("oak"), 0)
+        for path, data in untouched.items():
+            self.assertEqual(path.read_bytes(), data)
+        self.assertEqual([e["Text"] for e in old.all_entries()], ["oak unshared", "oak old persona", "keep this"])
+        self.assertEqual(original.all_entries(), [])
+        original.note(2, "find", "new flint")
+        MIRROR.submit(lambda: None).result(timeout=5)
+        reloaded = peer("forest")
+        self.assertEqual([e["Text"] for e in reloaded.all_entries()], ["new flint"])
+        self.assertFalse(any("oak forest" in e["Text"] for e in reloaded.recall("oak")))
+        self.assertFalse(any("oak forest" in e["text"] for e in store.recall(original.namespace, "oak", 2,
+                                                                              companion="小鲸")))
+
+    def test_shared_forget_skips_damaged_files_and_does_not_block_later_writes(self) -> None:
+        _, cfg, bridge, _ = self._reference_memory()
+        cfg.update(CoopMemoryProvider="hybrid", CoopSharedMemory=True, CoopPersona="小鲸")
+        bridge.handle_game_sync({"world_id": "forest"})
+        old = bridge.memory
+        old.note(1, "preference", "oak grove")
+        bridge.handle_game_sync({"world_id": "caves"})
+        current = bridge.memory
+        arrived, release = threading.Event(), threading.Event()
+        original_post = current._post
+
+        def slow_post(op, **fields):
+            arrived.set()
+            release.wait(3)
+            return original_post(op, **fields)
+
+        with patch.object(current, "_post", slow_post), ThreadPoolExecutor(2) as pool:
+            deletion = pool.submit(current.forget_result, "oak")
+            try:
+                self.assertTrue(arrived.wait(2))
+                pool.submit(old.note, 2, "preference", "oak again").result(timeout=1)
+            finally:
+                release.set()
+            result = deletion.result(timeout=3)
+            self.assertEqual((result.local, result.remote, result.error), (1, 1, ""))
+        MIRROR.submit(lambda: None).result(timeout=5)
+        self.assertEqual([e["Text"] for e in old.recall("oak")], ["oak again"])
+
+        damaged = '[{"Text":"oak again"}, null]'
+        old.path.write_text(damaged, encoding="utf-8")
+        with self.assertLogs("hub.memory", level="WARNING"):
+            failed = current.forget_result("oak")
+        self.assertEqual((failed.local, failed.remote, failed.error), (0, 1, "forget_local_failed"))
+        self.assertEqual(old.path.read_text(encoding="utf-8"), damaged)
 
     def test_dst_and_minecraft_share_with_the_same_opted_in_persona(self) -> None:
         spec = importlib.util.spec_from_file_location("memory_provider", REPO_ROOT / "examples/memory-provider-python/server.py")

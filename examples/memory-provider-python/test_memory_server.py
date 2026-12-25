@@ -175,6 +175,27 @@ class MemoryProviderServerTest(unittest.TestCase):
         self.assertEqual(result["removed"], 2)
         self.assertEqual([e["text"] for e in self.shared_recall(host, "oak")], ["oak found by same-save host"])
 
+    def test_forget_ignores_internal_entities_in_local_and_shared_rows(self) -> None:
+        other = "dont-starve-together:caves:peer"
+        self.shared_note(DST, "preference", "oak from forest", entity="host_pref")
+        self.shared_note(other, "work_summary", "oak from caves", entity="dst_day")
+        self.shared_note(other, "preference", "host_pref in the text")
+        for keyword, count in (("_", 0), ("dst_", 0), ("host_pref", 1), ("pref", 0), ("oak", 2)):
+            result = self.post("/memory/v1/forget", {"ns": DST, "companion": PERSONA, "keyword": keyword})
+            self.assertEqual(result["removed"], count)
+            self.assertEqual(result["ok"], bool(count))
+
+    def test_forget_matches_entities_only_between_non_dst_namespaces(self) -> None:
+        self.post("/memory/v1/note", {"ns": SDV, "kind": "find", "day": 1,
+                                      "text": "garden", "entity": "oak_tree"})
+        self.assertEqual(self.post("/memory/v1/forget", {"ns": SDV, "keyword": "oak_tree"})["removed"], 1)
+
+        for ns in (SDV, MC, DST):
+            self.shared_note(ns, "find", "forest path", entity="oak_tree")
+        for requester, keyword, count in ((DST, "oak_tree", 0), (SDV, "oak_tree", 2), (MC, "forest", 1)):
+            result = self.post("/memory/v1/forget", {"ns": requester, "companion": PERSONA, "keyword": keyword})
+            self.assertEqual(result["removed"], count)
+
     def test_forget_treats_like_metacharacters_as_literal_and_rejects_short_keywords(self) -> None:
         for text in (r"oak a\%_b", "oak aXb", "oak elsewhere"):
             self.shared_note(SDV, "find", text, day=1)

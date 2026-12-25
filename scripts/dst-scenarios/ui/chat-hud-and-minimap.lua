@@ -52,6 +52,17 @@ AddPrefabPostInit("world", function(world)
         assert(GLOBAL.ChatHistory:GetChatMessageAtIndex(1).message == "小麦，暂停", "vanilla chat history lost the command")
         say(owner, "小麦，恢复")
         assert(not p.sidekick_paused, "named chat did not resume")
+        -- Legacy transfers can leave two owners with the same display name.
+        local original = other.sidekick_name
+        other.sidekick_name = p.sidekick_name
+        say(guest, "小麦，暂停")
+        assert(other.sidekick_paused and not p.sidekick_paused, "public chat selected the wrong owner")
+        local command = GLOBAL.GetModRPCHandler(modname, "ai_command")
+        command(guest, "@小麦 恢复")
+        assert(not other.sidekick_paused and not p.sidekick_paused, "slash command missed the guest's partner")
+        command(guest, "@" .. p.sidekick_id .. " 暂停")
+        assert(not p.sidekick_paused, "guest controlled another player's partner by ID")
+        other.sidekick_name = original
         say(owner, "小麦暂停", false, true)
         say(owner, "小麦暂停", true)
         say(owner, "/小麦暂停")

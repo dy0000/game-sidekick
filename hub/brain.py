@@ -64,8 +64,14 @@ class SidekickBrain:
             reply = self.profile.TEXT["remember"].format(text=clean) if saved else self.profile.TEXT["remember_failed"]
             return {"reply": reply, "directive": None, "used_model": False}
         if mode == "forget":
-            n = book.forget(clean)
-            reply = self.profile.TEXT["forget" if n else "forget_missing"].format(text=clean, count=n)
+            result = book.forget_result(clean)
+            message = result.error or ("forget" if result.removed else "forget_missing")
+            if not result.error and result.removed and book.provider == "hybrid":
+                message = "forget_hybrid"
+            reply = self.profile.TEXT[message].format(text=clean, count=result.removed,
+                                                      local=result.local, remote=result.remote)
+            if book.companion and not result.error:
+                reply += self.profile.TEXT["forget_shared_scope"]
             return {"reply": reply, "directive": None, "used_model": False}
 
         # The game receives the original text and handles offline chat itself.

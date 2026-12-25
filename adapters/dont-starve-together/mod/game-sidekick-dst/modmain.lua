@@ -51,8 +51,8 @@ local function HandleAiCommand(caller, rest)
         return
     end
     if rest == "召唤" or rest == "summon" then
-        local _, msg = SidekickManager:SummonPartner(caller)
-        GLOBAL.TheNet:SystemMessage("[AI伙伴] " .. msg)
+        local _, msg = SidekickManager:RequestSummon(caller)
+        if msg then GLOBAL.TheNet:SystemMessage("[AI伙伴] " .. msg) end
         return
     end
     if rest == "状态" or rest == "status" then
@@ -77,7 +77,6 @@ local function HandleAiCommand(caller, rest)
         GLOBAL.TheNet:SystemMessage("[AI伙伴] " .. err)
         return
     end
-    if not SidekickManager:CanDirectPartner(caller, p) then return end
     if rest == "解散" or rest == "dismiss" then
         SidekickManager:BumpTurn(p)
         local _, msg = SidekickManager:DismissPartner(p)
@@ -123,11 +122,12 @@ GLOBAL.Networking_Say = function(guid, userid, name, prefab, message, colour, wh
     local target
     for _, p in ipairs(SidekickManager.partners) do
         local prefix = p.sidekick_name
-        if message:sub(1, #prefix) == prefix and (not target or #prefix > #target.sidekick_name) then
+        if SidekickManager:CanDirectPartner(player, p) and message:sub(1, #prefix) == prefix and
+            (not target or #prefix > #target.sidekick_name or (prefix == target.sidekick_name and not target.sidekick_owner)) then
             target = p
         end
     end
-    if target and SidekickManager:CanDirectPartner(player, target) then
+    if target then
         local rest = PublicChatCommand(message, target.sidekick_name)
         if rest ~= "" then SidekickManager:PlayerMessage(target, rest, false, player) end
     end
@@ -143,7 +143,8 @@ AddModRPCHandler(modname, "ui_action", function(player, op, peer_id, arg)
         or not player.userid then return end
     if type(op) ~= "string" then return end
     if op == "summon" then
-        SidekickManager:SummonPartner(player)
+        local ok, msg = SidekickManager:RequestSummon(player)
+        if ok == false then GLOBAL.TheNet:SystemMessage("[AI伙伴] " .. msg) end
         return
     end
     local text = UI_CHAT_ACTIONS[op]

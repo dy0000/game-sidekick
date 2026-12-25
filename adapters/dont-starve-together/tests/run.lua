@@ -95,4 +95,27 @@ end
 assert(Orders.RunOrder(cache, { order_id = "256" }, apply) == false and calls == 257)
 assert(Orders.RunOrder(cache, pending, apply) == nil and calls == 258)
 
-print("PASS DST Lua policy, supply parsing, outing parsing, commands and order deduplication")
+local ledger = {waiting={}, outgoing={}, remote_rosters={}}
+TheWorld = {components={sidekick_transfers=ledger}}
+Manager.bridge = {}
+local function companion(id, owner, name)
+    return {sidekick_id=id, sidekick_owner=owner, sidekick_name=name, IsValid=function() return true end}
+end
+local a, b = companion("a", "first", "小麦"), companion("b", "second", "小麦")
+Manager.partners = {a, b}
+assert(Manager:FindPartner("小麦", {userid="second"}) == b)
+assert(not Manager:FindPartner("a", {userid="second"}))
+assert(not Manager:FindPartner(nil, {userid="third"}))
+Manager.partners = {a}
+ledger.outgoing.b = {payload=companion("b", "second", "阿渔")}
+ledger.waiting.c = companion("c", "third", "小石")
+assert(Manager:SummonName() == "小禾")
+ledger.remote_rosters["2"] = {b="阿渔"}
+assert(Manager:SummonName() == "小禾", "the same travelling partner occupied two slots")
+ledger.remote_rosters["2"].d = "小禾"
+assert(not Manager:SummonName(), "offline and travelling companions must count")
+ledger.outgoing.b.delivered = true
+ledger.remote_rosters["2"].b = nil
+assert(Manager:SummonName() == "阿渔", "the durable outbox blocked a freed slot")
+
+print("PASS DST Lua policy, commands, order deduplication, owner routing and cross-shard slots")

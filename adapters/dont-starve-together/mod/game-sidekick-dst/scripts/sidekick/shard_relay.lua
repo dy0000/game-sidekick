@@ -12,10 +12,33 @@ end
 
 function SidekickManager:ForwardOrder(shard, order)
     if GLOBAL.Shard_IsWorldAvailable(shard) then
+        -- Reserve on Master until the cave reports the new roster.
+        if order.op == "summon" then
+            local name, err = self:SummonName(order.name)
+            if not name then return false, err, "host", "房主", "partner_limit" end
+            self.summon_seq = (self.summon_seq or 0) + 1
+            order.ticket = self.bridge.session_id .. ":" .. self.summon_seq
+            order.name = name
+            self.pending_summons[order.ticket] = {name=name, deadline=GLOBAL.GetStaticTime() + 15}
+        end
         SendShard("sidekick_relay_order", shard, GLOBAL.json.encode(order))
         return nil
     end
     return false, nil, "host", "房主", "shard_forward_failed"
+end
+
+function SidekickManager:RequestSummon(player)
+    if self.bridge then return self:SummonPartner(player) end
+    if not GLOBAL.Shard_IsWorldAvailable(GLOBAL.SHARDID.MASTER) then
+        return false, "地表暂未连接，无法确认伙伴名额。"
+    end
+    SendShard("sidekick_request_summon", GLOBAL.SHARDID.MASTER, player.userid)
+end
+
+ShardRelay.handlers.sidekick_request_summon = function(shard, userid)
+    if not SidekickManager.bridge or type(userid) ~= "string" then return end
+    local ok, msg = SidekickManager:ForwardOrder(tostring(shard), {op="summon", caller_userid=userid})
+    if ok == false then GLOBAL.TheNet:SystemMessage("[AI伙伴] " .. (msg or "洞穴暂未连接。")) end
 end
 
 function SidekickManager:SendHubEvent(kind, actor_id, actor_name, text, extra)
@@ -44,17 +67,23 @@ function SidekickManager:RemoteSnapshots()
     return self.remote_shards
 end
 
-function SidekickManager:PublishCavesSnapshot()
+function SidekickManager:PublishCavesSnapshot(ticket)
     if not GLOBAL.Shard_IsWorldAvailable(GLOBAL.SHARDID.MASTER) then
         self.hub_connected, self.hub_model_enabled = false, false
         return
     end
     local payload, host = self:BuildSyncPayload()
-    local active = #payload.peers > 0 or host ~= nil
-    if active or self.caves_sync_active then
+    local ledger = GLOBAL.TheWorld.components.sidekick_transfers
+    local waiting, travelling = {}, {}
+    for id, p in pairs(ledger.waiting) do waiting[id] = p.sidekick_name end
+    for id, entry in pairs(ledger.outgoing) do
+        travelling[id] = {name=entry.payload.sidekick_name, generation=entry.generation}
+    end
+    local active = #payload.peers > 0 or host ~= nil or next(waiting) ~= nil or next(travelling) ~= nil
+    if active or self.caves_sync_active ~= false or ticket then
         SendShard("sidekick_caves_sync", GLOBAL.SHARDID.MASTER, GLOBAL.json.encode({
             peers = payload.peers, host = host and payload.host, host_is_owner = self:IsHostOwner(host) == true,
-            online_count = payload.game_data.online_count,
+            online_count = payload.game_data.online_count, waiting = waiting, travelling = travelling, ticket = ticket,
         }))
     end
     self.caves_sync_active = active
@@ -167,6 +196,12 @@ ShardRelay.handlers.sidekick_receive_transfer = function(from_shard, generation,
         return
     end
     local userid = payload.sidekick_owner
+    if SidekickManager.bridge then
+        local remote = ledger.remote_rosters[tostring(from_shard)]
+        if remote then remote[id] = nil end
+    else
+        SidekickManager:PublishCavesSnapshot()
+    end
     for _, player in ipairs(GLOBAL.AllPlayers) do
         if player.userid == userid and player:IsValid() then
             AcceptWaiting(ledger, player)
@@ -201,6 +236,20 @@ end
 ShardRelay.handlers.sidekick_caves_sync = function(shard, body)
     if not SidekickManager.bridge then return end
     local snapshot = GLOBAL.json.decode(body)
+    local ledger = GLOBAL.TheWorld.components.sidekick_transfers
+    local roster = snapshot.waiting or {}
+    for _, peer in ipairs(snapshot.peers) do roster[peer.actor_id] = peer.name end
+    for id, transfer in pairs(snapshot.travelling or {}) do
+        if transfer.generation > (ledger.latest[id] or 0) then roster[id] = transfer.name end
+    end
+    for id in pairs(roster) do
+        local entry = ledger.outgoing[id]
+        -- Inventory stays in the outbox until a durable ACK.
+        if entry and entry.to == tostring(shard) then entry.delivered = true end
+    end
+    ledger.remote_rosters[tostring(shard)] = roster
+    if next(roster) then ledger.auto_summoned_once = true end
+    if snapshot.ticket then SidekickManager.pending_summons[snapshot.ticket] = nil end
     snapshot.received = GLOBAL.GetStaticTime()
     SidekickManager.remote_shards[tostring(shard)] = (#snapshot.peers > 0 or snapshot.host) and snapshot or nil
 end
@@ -215,6 +264,10 @@ ShardRelay.handlers.sidekick_relay_order = function(shard, body)
     if tostring(shard) ~= GLOBAL.SHARDID.MASTER or not GLOBAL.TheWorld:HasTag("cave") then return end
     local order = GLOBAL.json.decode(body)
     local ok, detail, actor_id, actor_name, reason = SidekickManager:ApplyHubOrder(order)
+    if order.op == "summon" then
+        SidekickManager:PublishCavesSnapshot(order.ticket)
+        if not order.order_id then GLOBAL.TheNet:SystemMessage("[AI伙伴] " .. detail) end
+    end
     if order.order_id and ok ~= nil then
         SendShard("sidekick_relay_ack", shard, order.order_id, ok, detail, actor_id, actor_name, reason)
     end
@@ -272,14 +325,13 @@ function ShardRelay.InitWorld(world, hub_port, partner_count)
                 end
             end
             if not world.ismastershard or world:HasTag("cave")
-                or SidekickManager.auto_summoned_once or not SidekickManager.auto_summon then
+                or ledger.auto_summoned_once or not SidekickManager.auto_summon then
                 return
             end
-            if #SidekickManager.partners > 0 then
-                SidekickManager.auto_summoned_once = true
+            if next(SidekickManager:PartnerRoster()) then
+                ledger.auto_summoned_once = true
                 return
             end
-            SidekickManager.auto_summoned_once = true
             local count = math.max(1, math.min(3, partner_count))
             for _ = 1, count do
                 SidekickManager:SummonPartner(player)
